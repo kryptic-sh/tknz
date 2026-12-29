@@ -190,10 +190,18 @@ impl PreTokenizer {
     ///
     /// Returns [`Error::InvalidFormat`] if a regex match fails at runtime.
     pub fn pre_tokenize(&self, text: &str) -> Result<Vec<String>> {
+        self.pre_tokenize_with_first(text, true)
+    }
+
+    pub(crate) fn pre_tokenize_with_first(
+        &self,
+        text: &str,
+        is_first: bool,
+    ) -> Result<Vec<String>> {
         if text.is_empty() {
             return Ok(Vec::new());
         }
-        self.pre_tokenize_pieces(vec![text.to_string()])
+        self.pre_tokenize_pieces_with_first(vec![text.to_string()], is_first)
     }
 
     /// Pre-tokenizes an existing sequence of pieces, preserving multi-piece boundaries for
@@ -203,6 +211,14 @@ impl PreTokenizer {
     ///
     /// Returns [`Error::InvalidFormat`] if a regex match fails at runtime.
     pub fn pre_tokenize_pieces(&self, pieces: Vec<String>) -> Result<Vec<String>> {
+        self.pre_tokenize_pieces_with_first(pieces, true)
+    }
+
+    fn pre_tokenize_pieces_with_first(
+        &self,
+        pieces: Vec<String>,
+        starts_input: bool,
+    ) -> Result<Vec<String>> {
         match self {
             Self::Split {
                 pattern,
@@ -261,7 +277,7 @@ impl PreTokenizer {
                 let mut repl_buf = [0u8; 4];
                 let repl_str = replacement.encode_utf8(&mut repl_buf);
                 let mut out = Vec::with_capacity(pieces.len());
-                let mut is_first = true;
+                let mut is_first = starts_input;
 
                 for piece in &pieces {
                     if piece.is_empty() {
@@ -304,7 +320,7 @@ impl PreTokenizer {
             Self::Sequence(steps) => {
                 let mut current = pieces;
                 for step in steps {
-                    current = step.pre_tokenize_pieces(current)?;
+                    current = step.pre_tokenize_pieces_with_first(current, starts_input)?;
                 }
                 Ok(current)
             }

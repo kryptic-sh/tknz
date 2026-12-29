@@ -184,6 +184,38 @@ impl Vocab {
         let idx = id.try_as_usize().ok()?;
         self.entries.get(idx)
     }
+
+    /// Registers or overrides [`SpecialToken`] metadata for an existing vocabulary entry.
+    pub(crate) fn register_special_token(&mut self, token: SpecialToken) -> Result<()> {
+        let idx = token.id.try_as_usize()?;
+        let Some(entry) = self.entries.get(idx) else {
+            return Err(Error::UnknownTokenId(token.id.as_u32()));
+        };
+        if token.content != entry.piece {
+            return Err(Error::InvalidFormat(format!(
+                "special token {} content {:?} does not match vocab piece {:?}",
+                token.id, token.content, entry.piece,
+            )));
+        }
+        if let Some(special_idx) = entry.special_index {
+            self.specials[special_idx] = token;
+            return Ok(());
+        }
+        let insert_pos = self
+            .specials
+            .binary_search_by_key(&token.id, |spec| spec.id)
+            .unwrap_or_else(|pos| pos);
+        self.specials.insert(insert_pos, token);
+        for spec_entry in &mut self.entries {
+            if let Some(existing_idx) = spec_entry.special_index
+                && existing_idx >= insert_pos
+            {
+                spec_entry.special_index = Some(existing_idx + 1);
+            }
+        }
+        self.entries[idx].special_index = Some(insert_pos);
+        Ok(())
+    }
 }
 
 /// Incremental builder for [`Vocab`].

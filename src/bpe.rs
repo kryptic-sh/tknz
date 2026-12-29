@@ -239,6 +239,10 @@ impl BpeModel {
         &self.vocab
     }
 
+    pub(crate) fn vocab_mut(&mut self) -> &mut Vocab {
+        &mut self.vocab
+    }
+
     /// Returns the model's [`BpeConfig`].
     #[must_use]
     pub const fn config(&self) -> BpeConfig {

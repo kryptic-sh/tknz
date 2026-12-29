@@ -46,6 +46,19 @@ and this project adheres to
   `StreamConfig` in `src/stream.rs`) with bounded incomplete-UTF-8 buffering,
   per-byte vs. per-sequence U+FFFD replacement, leading-space context handling,
   and explicit marker token passthrough.
+- High-level `Tokenizer` and `TokenizerBuilder` (`src/tokenizer.rs`) wiring
+  `Vocab`, `SpecialMatcher`, `Normalizer`, `PreTokenizer`, `Model`, `Decoder`,
+  boundary/EOG token IDs, `encode`, `encode_literal`, `decode`,
+  `stream_decoder`, and runtime `with_added_special_token` registration.
+- Format-agnostic GGUF metadata loader (`GgufTokenizerMeta`,
+  `Tokenizer::from_gguf`, `check_sidecar_vocab`, `SidecarMismatch` in
+  `src/gguf.rs`) supporting `gpt2` (with all `tokenizer.ggml.pre` families and
+  `kimi-k2` merge-less vocabularies), `llama` / `gemma4` SentencePiece BPE
+  (including Gemma-4 `<eos>` control override), and `t5` Unigram.
+- Pure-Rust HuggingFace `tokenizer.json` loader (`Tokenizer::from_hf_json`,
+  `Tokenizer::from_hf_file` in `src/hf.rs`) covering `BPE` and `Unigram` models,
+  `added_tokens`, `normalizer`, `pre_tokenizer`, `decoder`, and `post_processor`
+  (`TemplateProcessing`, `ByteLevel`, `Sequence`).
 - Implementation plan in `docs/plan/core-tokenizer.md`.
 - CI, weekly cron (`cargo-deny`, `cargo-audit`, Miri), and crates.io publish
   workflows built on `kryptic-sh/actions`.

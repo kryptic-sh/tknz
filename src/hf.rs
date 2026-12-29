@@ -1,0 +1,997 @@
+//! HuggingFace `tokenizer.json` loader for [`Tokenizer`].
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::BpeConfig;
+use crate::BpeModel;
+use crate::DEFAULT_METASPACE_REPLACEMENT;
+use crate::Decoder;
+use crate::Error;
+use crate::Model;
+use crate::Normalizer;
+use crate::PreTokenizer;
+use crate::PrependScheme;
+use crate::Result;
+use crate::SpecialToken;
+use crate::SplitBehavior;
+use crate::TokenId;
+use crate::TokenKind;
+use crate::Tokenizer;
+use crate::UnigramConfig;
+use crate::UnigramModel;
+use crate::Vocab;
+use crate::decoder::parse_hex_byte_token;
+
+/// Upper bound on sparse vocabulary size constructed from JSON token IDs to prevent accidental OOM
+/// on malformed inputs.
+const MAX_JSON_VOCAB_SIZE: usize = 16_777_216;
+
+impl Tokenizer {
+    /// Parses a HuggingFace `tokenizer.json` payload into a [`Tokenizer`].
+    ///
+    /// Supports `BPE` and `Unigram` models, `added_tokens` (`lstrip`, `rstrip`, `single_word`,
+    /// `normalized`, `special`), `normalizer` (`NFC`, `NFKC`, `Replace`, `Prepend`, `Strip`,
+    /// `Sequence`), `pre_tokenizer` (`ByteLevel`, `Split`, `Metaspace`, `Digits`, `Sequence`),
+    /// `decoder` (`ByteLevel`, `ByteFallback`, `Replace`, `Fuse`, `Strip`, `Metaspace`,
+    /// `Sequence`), and `post_processor` (`TemplateProcessing`, `ByteLevel`, `Sequence`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if the JSON is malformed or missing required fields.
+    /// Returns [`Error::Unsupported`] if the file uses an unsupported model, normalizer,
+    /// pre-tokenizer, decoder, or post-processor type.
+    /// Returns [`Error::UnknownTokenId`] if a referenced special token ID is outside the
+    /// vocabulary.
+    pub fn from_hf_json(bytes: &[u8]) -> Result<Self> {
+        let root: HfTokenizerJson = serde_json::from_slice(bytes)
+            .map_err(|e| Error::InvalidFormat(format!("failed to parse tokenizer.json: {e}")))?;
+
+        let normalizer = match root.normalizer {
+            Some(val) => parse_normalizer(&val)?,
+            None => Normalizer::Identity,
+        };
+        let pre_tokenizer = match root.pre_tokenizer {
+            Some(val) => Some(parse_pre_tokenizer(&val)?),
+            None => None,
+        };
+        let decoder = match root.decoder {
+            Some(val) => parse_decoder(&val)?,
+            None => Decoder::Sequence(Vec::new()),
+        };
+
+        let (model, unk_id) = parse_model(&root.model, &root.added_tokens)?;
+        let post = match root.post_processor {
+            Some(val) => parse_post_processor(&val)?,
+            None => PostProcessorInfo::default(),
+        };
+
+        let mut builder = Self::builder(model)
+            .normalizer(normalizer)
+            .pre_tokenizer(pre_tokenizer)
+            .decoder(decoder)
+            .unk_id(unk_id)
+            .bos_id(post.bos_id)
+            .eos_id(post.eos_id)
+            .add_bos(post.add_bos)
+            .add_eos(post.add_eos);
+
+        if !post.eog_ids.is_empty() {
+            builder = builder.eog_ids(post.eog_ids);
+        }
+
+        builder.build()
+    }
+
+    /// Loads a HuggingFace `tokenizer.json` file from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if reading `path` fails, or propagates any parsing error from
+    /// [`Self::from_hf_json`].
+    pub fn from_hf_file(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path)
+            .map_err(|e| Error::io(format!("reading tokenizer file {}", path.display()), e))?;
+        Self::from_hf_json(&bytes)
+    }
+}
+
+#[derive(Deserialize)]
+struct HfTokenizerJson {
+    #[serde(default)]
+    added_tokens: Vec<HfAddedToken>,
+    #[serde(default)]
+    normalizer: Option<Value>,
+    #[serde(default)]
+    pre_tokenizer: Option<Value>,
+    #[serde(default)]
+    post_processor: Option<Value>,
+    #[serde(default)]
+    decoder: Option<Value>,
+    model: Value,
+}
+
+#[derive(Deserialize)]
+struct HfAddedToken {
+    id: u32,
+    content: String,
+    #[serde(default)]
+    single_word: bool,
+    #[serde(default)]
+    lstrip: bool,
+    #[serde(default)]
+    rstrip: bool,
+    #[serde(default)]
+    normalized: bool,
+    #[serde(default)]
+    special: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HfMerge {
+    Line(String),
+    Pair([String; 2]),
+}
+
+#[derive(Deserialize)]
+struct HfBpeModel {
+    vocab: HashMap<String, u32>,
+    #[serde(default)]
+    merges: Vec<HfMerge>,
+    #[serde(default)]
+    unk_token: Option<String>,
+    #[serde(default)]
+    byte_fallback: Option<bool>,
+    #[serde(default)]
+    fuse_unk: Option<bool>,
+    #[serde(default)]
+    ignore_merges: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct HfUnigramModel {
+    vocab: Vec<(String, f64)>,
+    #[serde(default)]
+    unk_id: Option<u32>,
+    #[serde(default)]
+    byte_fallback: Option<bool>,
+}
+
+#[derive(Default)]
+struct PostProcessorInfo {
+    bos_id: Option<TokenId>,
+    eos_id: Option<TokenId>,
+    eog_ids: Vec<TokenId>,
+    add_bos: bool,
+    add_eos: bool,
+}
+
+fn parse_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Option<TokenId>)> {
+    let model_type = match val.get("type").and_then(Value::as_str) {
+        Some(ty) => ty,
+        None if val.get("vocab").is_some_and(Value::is_object) && val.get("merges").is_some() => {
+            "BPE"
+        }
+        None if val.get("vocab").is_some_and(Value::is_array) => "Unigram",
+        None => {
+            return Err(Error::InvalidFormat(
+                "HF tokenizer model is missing a recognizable \"type\" field".to_owned(),
+            ));
+        }
+    };
+
+    match model_type {
+        "BPE" => parse_bpe_model(val, added_tokens),
+        "Unigram" => parse_unigram_model(val, added_tokens),
+        other => Err(Error::Unsupported(format!(
+            "unsupported HF tokenizer model type {other:?}"
+        ))),
+    }
+}
+
+fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Option<TokenId>)> {
+    let raw: HfBpeModel = serde_json::from_value(val.clone())
+        .map_err(|e| Error::InvalidFormat(format!("invalid HF BPE model: {e}")))?;
+
+    let max_id = raw
+        .vocab
+        .values()
+        .copied()
+        .chain(added_tokens.iter().map(|t| t.id))
+        .max();
+    let Some(max_id) = max_id else {
+        return Err(Error::InvalidFormat(
+            "HF BPE model vocabulary must not be empty".to_owned(),
+        ));
+    };
+
+    let vocab_len = usize::try_from(max_id)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or_else(|| Error::InvalidFormat("HF BPE vocabulary size overflow".to_owned()))?;
+    if vocab_len > MAX_JSON_VOCAB_SIZE {
+        return Err(Error::InvalidFormat(format!(
+            "HF BPE vocabulary size ({vocab_len}) exceeds limit ({MAX_JSON_VOCAB_SIZE})"
+        )));
+    }
+
+    let mut pieces = vec![String::new(); vocab_len];
+    let mut kinds = vec![TokenKind::Unused; vocab_len];
+
+    for (piece, id) in &raw.vocab {
+        let idx = usize::try_from(*id)
+            .map_err(|_| Error::InvalidFormat(format!("token id {id} does not fit in usize")))?;
+        pieces[idx].clone_from(piece);
+        kinds[idx] = if parse_hex_byte_token(piece).is_some() {
+            TokenKind::Byte
+        } else {
+            TokenKind::Normal
+        };
+    }
+
+    let mut added_by_id: HashMap<u32, &HfAddedToken> = HashMap::with_capacity(added_tokens.len());
+    for tok in added_tokens {
+        let idx = usize::try_from(tok.id).map_err(|_| {
+            Error::InvalidFormat(format!("added token id {} does not fit in usize", tok.id))
+        })?;
+        pieces[idx].clone_from(&tok.content);
+        kinds[idx] = if tok.special {
+            TokenKind::Control
+        } else {
+            TokenKind::UserDefined
+        };
+        added_by_id.insert(tok.id, tok);
+    }
+
+    if let Some(ref unk_piece) = raw.unk_token
+        && let Some(&id) = raw.vocab.get(unk_piece)
+    {
+        let idx = usize::try_from(id).map_err(|_| {
+            Error::InvalidFormat(format!("unk token id {id} does not fit in usize"))
+        })?;
+        kinds[idx] = TokenKind::Unknown;
+    }
+
+    let mut vb = Vocab::builder();
+    for (piece, kind) in pieces.into_iter().zip(kinds) {
+        let id = vb.add_token(piece, kind, None)?;
+        if let Some(tok) = added_by_id.get(&id.as_u32()) {
+            vb.add_special_token(
+                SpecialToken::new(id, tok.content.as_str(), tok.special)
+                    .with_lstrip(tok.lstrip)
+                    .with_rstrip(tok.rstrip)
+                    .with_single_word(tok.single_word)
+                    .with_normalized(tok.normalized),
+            )?;
+        }
+    }
+    let vocab = vb.build()?;
+
+    let unk_id = raw.unk_token.as_deref().and_then(|piece| vocab.id(piece));
+
+    let mut merge_pairs: Vec<(String, String)> = Vec::with_capacity(raw.merges.len());
+    for merge in raw.merges {
+        match merge {
+            HfMerge::Line(line) => {
+                if let Some((l, r)) = line.split_once(' ') {
+                    merge_pairs.push((l.to_owned(), r.to_owned()));
+                }
+            }
+            HfMerge::Pair([l, r]) => merge_pairs.push((l, r)),
+        }
+    }
+
+    let cfg = BpeConfig::new()
+        .with_ignore_merges(raw.ignore_merges.unwrap_or(false))
+        .with_byte_fallback(raw.byte_fallback.unwrap_or(false))
+        .with_unk_token(unk_id)
+        .with_fuse_unk(raw.fuse_unk.unwrap_or(false));
+
+    let model = BpeModel::new(vocab, &merge_pairs, cfg)?;
+    Ok((Model::Bpe(model), unk_id))
+}
+
+fn parse_unigram_model(
+    val: &Value,
+    added_tokens: &[HfAddedToken],
+) -> Result<(Model, Option<TokenId>)> {
+    let raw: HfUnigramModel = serde_json::from_value(val.clone())
+        .map_err(|e| Error::InvalidFormat(format!("invalid HF Unigram model: {e}")))?;
+
+    if raw.vocab.is_empty() && added_tokens.is_empty() {
+        return Err(Error::InvalidFormat(
+            "HF Unigram model vocabulary must not be empty".to_owned(),
+        ));
+    }
+
+    let max_added = added_tokens
+        .iter()
+        .map(|t| usize::try_from(t.id).unwrap_or(usize::MAX))
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    let vocab_len = raw.vocab.len().max(max_added);
+    if vocab_len > MAX_JSON_VOCAB_SIZE {
+        return Err(Error::InvalidFormat(format!(
+            "HF Unigram vocabulary size ({vocab_len}) exceeds limit ({MAX_JSON_VOCAB_SIZE})"
+        )));
+    }
+
+    let mut pieces = vec![String::new(); vocab_len];
+    let mut scores: Vec<Option<f32>> = vec![None; vocab_len];
+    let mut kinds = vec![TokenKind::Unused; vocab_len];
+
+    for (idx, (piece, score)) in raw.vocab.into_iter().enumerate() {
+        let score_f32 = score as f32;
+        if !score_f32.is_finite() {
+            return Err(Error::InvalidFormat(format!(
+                "HF Unigram token {idx} score must be finite"
+            )));
+        }
+        kinds[idx] = if parse_hex_byte_token(&piece).is_some() {
+            TokenKind::Byte
+        } else {
+            TokenKind::Normal
+        };
+        pieces[idx] = piece;
+        scores[idx] = Some(score_f32);
+    }
+
+    let mut added_by_id: HashMap<u32, &HfAddedToken> = HashMap::with_capacity(added_tokens.len());
+    for tok in added_tokens {
+        let idx = usize::try_from(tok.id).map_err(|_| {
+            Error::InvalidFormat(format!("added token id {} does not fit in usize", tok.id))
+        })?;
+        pieces[idx].clone_from(&tok.content);
+        kinds[idx] = if tok.special {
+            TokenKind::Control
+        } else {
+            TokenKind::UserDefined
+        };
+        added_by_id.insert(tok.id, tok);
+    }
+
+    let unk_id = raw.unk_id.map(TokenId::new);
+    if let Some(id) = unk_id {
+        let idx = id.try_as_usize()?;
+        if idx >= vocab_len {
+            return Err(Error::UnknownTokenId(id.as_u32()));
+        }
+        kinds[idx] = TokenKind::Unknown;
+    }
+
+    let mut vb = Vocab::builder();
+    for ((piece, kind), score) in pieces.into_iter().zip(kinds).zip(scores) {
+        let id = vb.add_token(piece, kind, score)?;
+        if let Some(tok) = added_by_id.get(&id.as_u32()) {
+            vb.add_special_token(
+                SpecialToken::new(id, tok.content.as_str(), tok.special)
+                    .with_lstrip(tok.lstrip)
+                    .with_rstrip(tok.rstrip)
+                    .with_single_word(tok.single_word)
+                    .with_normalized(tok.normalized),
+            )?;
+        }
+    }
+    let vocab = vb.build()?;
+
+    let cfg = UnigramConfig::new()
+        .with_byte_fallback(raw.byte_fallback.unwrap_or(false))
+        .with_unk_token(unk_id)
+        .with_fuse_unk(true);
+
+    let model = UnigramModel::new(vocab, cfg)?;
+    Ok((Model::Unigram(model), unk_id))
+}
+
+fn parse_normalizer(val: &Value) -> Result<Normalizer> {
+    if val.is_null() {
+        return Ok(Normalizer::Identity);
+    }
+    let ty = required_str(val, "type", "normalizer")?;
+    match ty {
+        "NFC" => Ok(Normalizer::Nfc),
+        "NFKC" => Ok(Normalizer::Nfkc),
+        "Replace" => {
+            let content = required_str(val, "content", "Replace normalizer")?;
+            let pattern = val.get("pattern").ok_or_else(|| {
+                Error::InvalidFormat("Replace normalizer missing \"pattern\"".to_owned())
+            })?;
+            if let Some(lit) = pattern.get("String").and_then(Value::as_str) {
+                Ok(Normalizer::replace_literal(lit, content))
+            } else if let Some(re) = pattern.get("Regex").and_then(Value::as_str) {
+                Normalizer::replace_regex(re, content)
+            } else {
+                Err(Error::InvalidFormat(
+                    "Replace normalizer pattern must be {\"String\": ...} or {\"Regex\": ...}"
+                        .to_owned(),
+                ))
+            }
+        }
+        "Prepend" => {
+            let prepend = required_str(val, "prepend", "Prepend normalizer")?;
+            Ok(Normalizer::prepend(prepend))
+        }
+        "Strip" => {
+            let left = val
+                .get("strip_left")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let right = val
+                .get("strip_right")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Ok(Normalizer::strip(left, right))
+        }
+        "Sequence" => {
+            let items = required_array(val, "normalizers", "Sequence normalizer")?;
+            let mut steps = Vec::with_capacity(items.len());
+            for item in items {
+                steps.push(parse_normalizer(item)?);
+            }
+            Ok(Normalizer::sequence(steps))
+        }
+        other => Err(Error::Unsupported(format!(
+            "unsupported HF normalizer type {other:?}"
+        ))),
+    }
+}
+
+fn parse_pre_tokenizer(val: &Value) -> Result<PreTokenizer> {
+    let ty = required_str(val, "type", "pre_tokenizer")?;
+    match ty {
+        "ByteLevel" => {
+            let add_prefix_space = val
+                .get("add_prefix_space")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let use_regex = val
+                .get("use_regex")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Ok(PreTokenizer::byte_level(add_prefix_space, use_regex))
+        }
+        "Split" => {
+            let pattern = val.get("pattern").ok_or_else(|| {
+                Error::InvalidFormat("Split pre_tokenizer missing \"pattern\"".to_owned())
+            })?;
+            let regex_str = if let Some(re) = pattern.get("Regex").and_then(Value::as_str) {
+                re.to_owned()
+            } else if let Some(lit) = pattern.get("String").and_then(Value::as_str) {
+                escape_regex_literal(lit)
+            } else {
+                return Err(Error::InvalidFormat(
+                    "Split pre_tokenizer pattern must be {\"String\": ...} or {\"Regex\": ...}"
+                        .to_owned(),
+                ));
+            };
+            let behavior_str = required_str(val, "behavior", "Split pre_tokenizer")?;
+            let behavior = parse_split_behavior(behavior_str)?;
+            let invert = val.get("invert").and_then(Value::as_bool).unwrap_or(false);
+            PreTokenizer::split(&regex_str, behavior, invert)
+        }
+        "Metaspace" => {
+            let replacement = parse_single_char_or_default(
+                val.get("replacement"),
+                DEFAULT_METASPACE_REPLACEMENT,
+                "Metaspace pre_tokenizer replacement",
+            )?;
+            let prepend_scheme = parse_prepend_scheme(val)?;
+            let split = val.get("split").and_then(Value::as_bool).unwrap_or(true);
+            Ok(PreTokenizer::metaspace(replacement, prepend_scheme, split))
+        }
+        "Digits" => {
+            let individual_digits = val
+                .get("individual_digits")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(PreTokenizer::digits(individual_digits))
+        }
+        "Sequence" => {
+            let items = required_array(val, "pretokenizers", "Sequence pre_tokenizer")?;
+            let mut steps = Vec::with_capacity(items.len());
+            for item in items {
+                steps.push(parse_pre_tokenizer(item)?);
+            }
+            Ok(PreTokenizer::sequence(steps))
+        }
+        other => Err(Error::Unsupported(format!(
+            "unsupported HF pre_tokenizer type {other:?}"
+        ))),
+    }
+}
+
+fn parse_decoder(val: &Value) -> Result<Decoder> {
+    if val.is_null() {
+        return Ok(Decoder::Sequence(Vec::new()));
+    }
+    let ty = required_str(val, "type", "decoder")?;
+    match ty {
+        "ByteLevel" => Ok(Decoder::ByteLevel),
+        "ByteFallback" => Ok(Decoder::ByteFallback),
+        "Fuse" => Ok(Decoder::Fuse),
+        "Replace" => {
+            let content = required_str(val, "content", "Replace decoder")?;
+            let pattern = val.get("pattern").ok_or_else(|| {
+                Error::InvalidFormat("Replace decoder missing \"pattern\"".to_owned())
+            })?;
+            if let Some(lit) = pattern.get("String").and_then(Value::as_str) {
+                Ok(Decoder::replace_literal(lit, content))
+            } else if let Some(re) = pattern.get("Regex").and_then(Value::as_str) {
+                Decoder::replace_regex(re, content)
+            } else {
+                Err(Error::InvalidFormat(
+                    "Replace decoder pattern must be {\"String\": ...} or {\"Regex\": ...}"
+                        .to_owned(),
+                ))
+            }
+        }
+        "Strip" => {
+            let content =
+                parse_single_char_or_default(val.get("content"), ' ', "Strip decoder content")?;
+            let start = parse_usize_or_zero(val.get("start"), "Strip decoder start")?;
+            let stop = parse_usize_or_zero(val.get("stop"), "Strip decoder stop")?;
+            Ok(Decoder::strip(content, start, stop))
+        }
+        "Metaspace" => {
+            let replacement = parse_single_char_or_default(
+                val.get("replacement"),
+                DEFAULT_METASPACE_REPLACEMENT,
+                "Metaspace decoder replacement",
+            )?;
+            let prepend_scheme = parse_prepend_scheme(val)?;
+            Ok(Decoder::metaspace(replacement, prepend_scheme))
+        }
+        "Sequence" => {
+            let items = required_array(val, "decoders", "Sequence decoder")?;
+            let mut steps = Vec::with_capacity(items.len());
+            for item in items {
+                steps.push(parse_decoder(item)?);
+            }
+            Ok(Decoder::sequence(steps))
+        }
+        other => Err(Error::Unsupported(format!(
+            "unsupported HF decoder type {other:?}"
+        ))),
+    }
+}
+
+fn parse_post_processor(val: &Value) -> Result<PostProcessorInfo> {
+    if val.is_null() {
+        return Ok(PostProcessorInfo::default());
+    }
+    let ty = required_str(val, "type", "post_processor")?;
+    match ty {
+        "ByteLevel" => Ok(PostProcessorInfo::default()),
+        "TemplateProcessing" => parse_template_processing(val),
+        "Sequence" => {
+            let items = required_array(val, "processors", "Sequence post_processor")?;
+            let mut merged = PostProcessorInfo::default();
+            for item in items {
+                let info = parse_post_processor(item)?;
+                if info.bos_id.is_some() {
+                    merged.bos_id = info.bos_id;
+                    merged.add_bos = info.add_bos;
+                }
+                if info.eos_id.is_some() {
+                    merged.eos_id = info.eos_id;
+                    merged.add_eos = info.add_eos;
+                }
+                merged.eog_ids.extend(info.eog_ids);
+            }
+            Ok(merged)
+        }
+        other => Err(Error::Unsupported(format!(
+            "unsupported HF post_processor type {other:?}"
+        ))),
+    }
+}
+
+fn parse_template_processing(val: &Value) -> Result<PostProcessorInfo> {
+    let single = required_array(val, "single", "TemplateProcessing post_processor")?;
+    let special_map = val
+        .get("special_tokens")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            Error::InvalidFormat(
+                "TemplateProcessing post_processor missing \"special_tokens\" object".to_owned(),
+            )
+        })?;
+
+    let lookup_special = |name: &str| -> Result<TokenId> {
+        let entry = special_map.get(name).ok_or_else(|| {
+            Error::InvalidFormat(format!(
+                "TemplateProcessing references unknown special token {name:?}"
+            ))
+        })?;
+        let ids = required_array(entry, "ids", "TemplateProcessing special_tokens entry")?;
+        let raw = ids.first().and_then(Value::as_u64).ok_or_else(|| {
+            Error::InvalidFormat(format!(
+                "TemplateProcessing special token {name:?} has no numeric id"
+            ))
+        })?;
+        let id_u32 = u32::try_from(raw).map_err(|_| {
+            Error::InvalidFormat(format!(
+                "TemplateProcessing special token {name:?} id {raw} exceeds u32::MAX"
+            ))
+        })?;
+        Ok(TokenId::new(id_u32))
+    };
+
+    let mut info = PostProcessorInfo::default();
+    let mut seen_sequence = false;
+
+    for piece in single {
+        if piece.get("Sequence").is_some() {
+            seen_sequence = true;
+        } else if let Some(sp) = piece.get("SpecialToken") {
+            let name = required_str(sp, "id", "TemplateProcessing SpecialToken")?;
+            let id = lookup_special(name)?;
+            if !seen_sequence && info.bos_id.is_none() {
+                info.bos_id = Some(id);
+                info.add_bos = true;
+            } else if seen_sequence {
+                info.eos_id = Some(id);
+                info.add_eos = true;
+                info.eog_ids.push(id);
+            }
+        }
+    }
+
+    Ok(info)
+}
+
+fn parse_split_behavior(s: &str) -> Result<SplitBehavior> {
+    match s {
+        "Isolated" => Ok(SplitBehavior::Isolated),
+        "Removed" => Ok(SplitBehavior::Removed),
+        "MergedWithPrevious" => Ok(SplitBehavior::MergedWithPrevious),
+        "MergedWithNext" => Ok(SplitBehavior::MergedWithNext),
+        "Contiguous" => Ok(SplitBehavior::Contiguous),
+        other => Err(Error::InvalidFormat(format!(
+            "invalid Split behavior {other:?}"
+        ))),
+    }
+}
+
+fn parse_prepend_scheme(val: &Value) -> Result<PrependScheme> {
+    if let Some(scheme) = val.get("prepend_scheme").and_then(Value::as_str) {
+        return match scheme {
+            "always" => Ok(PrependScheme::Always),
+            "first" => Ok(PrependScheme::First),
+            "never" => Ok(PrependScheme::Never),
+            other => Err(Error::InvalidFormat(format!(
+                "invalid Metaspace prepend_scheme {other:?}"
+            ))),
+        };
+    }
+    // Legacy HuggingFace tokenizer.json files use boolean `add_prefix_space`.
+    match val.get("add_prefix_space").and_then(Value::as_bool) {
+        Some(true) | None => Ok(PrependScheme::Always),
+        Some(false) => Ok(PrependScheme::Never),
+    }
+}
+
+fn parse_single_char_or_default(val: Option<&Value>, default: char, label: &str) -> Result<char> {
+    let Some(v) = val else {
+        return Ok(default);
+    };
+    if v.is_null() {
+        return Ok(default);
+    }
+    let s = v.as_str().ok_or_else(|| {
+        Error::InvalidFormat(format!("{label} must be a single-character string"))
+    })?;
+    let mut chars = s.chars();
+    let Some(ch) = chars.next() else {
+        return Err(Error::InvalidFormat(format!("{label} must not be empty")));
+    };
+    if chars.next().is_some() {
+        return Err(Error::InvalidFormat(format!(
+            "{label} must be a single character, got {s:?}"
+        )));
+    }
+    Ok(ch)
+}
+
+fn parse_usize_or_zero(val: Option<&Value>, label: &str) -> Result<usize> {
+    let Some(v) = val else {
+        return Ok(0);
+    };
+    if v.is_null() {
+        return Ok(0);
+    }
+    let raw = v
+        .as_u64()
+        .ok_or_else(|| Error::InvalidFormat(format!("{label} must be a non-negative integer")))?;
+    usize::try_from(raw)
+        .map_err(|_| Error::InvalidFormat(format!("{label} value {raw} exceeds usize")))
+}
+
+fn required_str<'a>(val: &'a Value, field: &str, context: &str) -> Result<&'a str> {
+    val.get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::InvalidFormat(format!("{context} missing string field {field:?}")))
+}
+
+fn required_array<'a>(val: &'a Value, field: &str, context: &str) -> Result<&'a [Value]> {
+    val.get(field)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| Error::InvalidFormat(format!("{context} missing array field {field:?}")))
+}
+
+fn escape_regex_literal(literal: &str) -> String {
+    let mut escaped = String::with_capacity(literal.len());
+    for ch in literal.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DecoderRoute;
+    use crate::byte_to_char;
+    use serde_json::json;
+
+    fn byte_level_vocab_json() -> serde_json::Map<String, Value> {
+        let mut map = serde_json::Map::new();
+        for b in 0u8..=255 {
+            map.insert(byte_to_char(b).to_string(), json!(b));
+        }
+        map
+    }
+
+    #[test]
+    fn hf_json_bpe_byte_level_with_template_processing_and_added_tokens() {
+        let mut vocab = byte_level_vocab_json();
+        vocab.insert("he".to_owned(), json!(256));
+        vocab.insert("ll".to_owned(), json!(257));
+        vocab.insert("llo".to_owned(), json!(258));
+        vocab.insert("hello".to_owned(), json!(259));
+
+        let payload = json!({
+            "version": "1.0",
+            "added_tokens": [
+                {
+                    "id": 260,
+                    "content": "<|bos|>",
+                    "single_word": false,
+                    "lstrip": false,
+                    "rstrip": false,
+                    "normalized": false,
+                    "special": true
+                },
+                {
+                    "id": 261,
+                    "content": "<|eos|>",
+                    "single_word": false,
+                    "lstrip": false,
+                    "rstrip": false,
+                    "normalized": false,
+                    "special": true
+                },
+                {
+                    "id": 262,
+                    "content": "<tag>",
+                    "single_word": true,
+                    "lstrip": true,
+                    "rstrip": true,
+                    "normalized": false,
+                    "special": false
+                }
+            ],
+            "normalizer": null,
+            "pre_tokenizer": {
+                "type": "ByteLevel",
+                "add_prefix_space": false,
+                "use_regex": true
+            },
+            "post_processor": {
+                "type": "Sequence",
+                "processors": [
+                    {
+                        "type": "TemplateProcessing",
+                        "single": [
+                            {"SpecialToken": {"id": "<|bos|>", "type_id": 0}},
+                            {"Sequence": {"id": "A", "type_id": 0}},
+                            {"SpecialToken": {"id": "<|eos|>", "type_id": 0}}
+                        ],
+                        "special_tokens": {
+                            "<|bos|>": {"id": "<|bos|>", "ids": [260], "tokens": ["<|bos|>"]},
+                            "<|eos|>": {"id": "<|eos|>", "ids": [261], "tokens": ["<|eos|>"]}
+                        }
+                    },
+                    {
+                        "type": "ByteLevel",
+                        "trim_offsets": false
+                    }
+                ]
+            },
+            "decoder": {
+                "type": "ByteLevel"
+            },
+            "model": {
+                "type": "BPE",
+                "vocab": vocab,
+                "merges": [
+                    "h e",
+                    ["l", "l"],
+                    ["ll", "o"],
+                    "he llo"
+                ]
+            }
+        });
+
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let tok = Tokenizer::from_hf_json(&bytes).unwrap();
+        assert_eq!(tok.bos_id(), Some(TokenId::new(260)));
+        assert_eq!(tok.eos_id(), Some(TokenId::new(261)));
+        assert!(tok.add_bos());
+        assert!(tok.add_eos());
+        assert!(tok.is_eog(TokenId::new(261)));
+        assert_eq!(tok.decoder_route().unwrap(), DecoderRoute::ByteLevel);
+
+        let ids = tok.encode("  <tag>  hello", true).unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                TokenId::new(260),
+                TokenId::new(262),
+                TokenId::new(259),
+                TokenId::new(261),
+            ]
+        );
+        assert_eq!(tok.decode(&ids, true).unwrap(), "<tag>hello");
+    }
+
+    #[test]
+    fn hf_json_spm_bpe_with_metaspace_and_byte_fallback() {
+        let mut vocab = serde_json::Map::new();
+        vocab.insert("<unk>".to_owned(), json!(0));
+        for b in 0u8..=255 {
+            vocab.insert(format!("<0x{b:02X}>"), json!(u32::from(b) + 1));
+        }
+        vocab.insert("▁".to_owned(), json!(257));
+        vocab.insert("h".to_owned(), json!(258));
+        vocab.insert("i".to_owned(), json!(259));
+        vocab.insert("▁h".to_owned(), json!(260));
+        vocab.insert("▁hi".to_owned(), json!(261));
+
+        let payload = json!({
+            "added_tokens": [],
+            "normalizer": {
+                "type": "Sequence",
+                "normalizers": [
+                    {"type": "Prepend", "prepend": "▁"},
+                    {"type": "Replace", "pattern": {"String": " "}, "content": "▁"}
+                ]
+            },
+            "pre_tokenizer": null,
+            "decoder": {
+                "type": "Sequence",
+                "decoders": [
+                    {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+                    {"type": "ByteFallback"},
+                    {"type": "Fuse"},
+                    {"type": "Strip", "content": " ", "start": 1, "stop": 0}
+                ]
+            },
+            "model": {
+                "type": "BPE",
+                "unk_token": "<unk>",
+                "byte_fallback": true,
+                "fuse_unk": true,
+                "vocab": vocab,
+                "merges": ["▁ h", "▁h i"]
+            }
+        });
+
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let tok = Tokenizer::from_hf_json(&bytes).unwrap();
+        assert_eq!(tok.decoder_route().unwrap(), DecoderRoute::ByteFallback);
+
+        let ids = tok.encode("hi!", false).unwrap();
+        assert_eq!(ids[0], TokenId::new(261));
+        assert_eq!(tok.decode(&ids, true).unwrap(), "hi!");
+    }
+
+    #[test]
+    fn hf_json_unigram_with_normalized_added_token() {
+        let payload = json!({
+            "added_tokens": [
+                {
+                    "id": 4,
+                    "content": "cafe\u{00e9}",
+                    "single_word": false,
+                    "lstrip": false,
+                    "rstrip": false,
+                    "normalized": true,
+                    "special": false
+                }
+            ],
+            "normalizer": {"type": "NFC"},
+            "pre_tokenizer": {
+                "type": "Metaspace",
+                "replacement": "▁",
+                "prepend_scheme": "never",
+                "split": false
+            },
+            "decoder": {
+                "type": "Metaspace",
+                "replacement": "▁",
+                "prepend_scheme": "never"
+            },
+            "model": {
+                "type": "Unigram",
+                "unk_id": 0,
+                "byte_fallback": false,
+                "vocab": [
+                    ["<unk>", 0.0],
+                    ["▁", -4.0],
+                    ["a", -2.0],
+                    ["b", -2.0]
+                ]
+            }
+        });
+
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let tok = Tokenizer::from_hf_json(&bytes).unwrap();
+        // Decomposed "cafe\u{0065}\u{0301}" normalizes via NFC to "cafe\u{00e9}" and matches
+        // normalized added token 4.
+        let ids = tok.encode("cafe\u{0065}\u{0301}a", false).unwrap();
+        assert_eq!(ids, vec![TokenId::new(4), TokenId::new(2)]);
+        assert_eq!(tok.decode(&ids, true).unwrap(), "cafe\u{00e9}a");
+    }
+
+    #[test]
+    fn hf_json_rejects_malformed_and_unsupported_inputs() {
+        assert!(matches!(
+            Tokenizer::from_hf_json(b"{not json"),
+            Err(Error::InvalidFormat(_))
+        ));
+
+        let wordpiece = json!({
+            "model": {
+                "type": "WordPiece",
+                "vocab": {"[UNK]": 0}
+            }
+        });
+        assert!(matches!(
+            Tokenizer::from_hf_json(&serde_json::to_vec(&wordpiece).unwrap()),
+            Err(Error::Unsupported(_))
+        ));
+
+        let bad_norm = json!({
+            "normalizer": {"type": "BertNormalizer"},
+            "model": {
+                "type": "BPE",
+                "vocab": {"a": 0},
+                "merges": []
+            }
+        });
+        assert!(matches!(
+            Tokenizer::from_hf_json(&serde_json::to_vec(&bad_norm).unwrap()),
+            Err(Error::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn hf_file_loader_returns_io_error_on_missing_path() {
+        let err =
+            Tokenizer::from_hf_file(Path::new("/nonexistent/toks/tokenizer.json")).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }));
+    }
+}

@@ -72,15 +72,23 @@ dependencies) in `infr` and standalone consumers.
   per-byte vs. per-sequence U+FFFD replacement matching `ByteFallback` and
   `ByteLevel`, plus explicit marker token passthrough.
 
-### 5. Loaders: GGUF metadata and HuggingFace `tokenizer.json`
+### 5. Loaders: GGUF metadata and HuggingFace `tokenizer.json` (implemented)
 
-- Format-agnostic GGUF metadata builder (accepting borrowed token/merge/score
-  slices so `toks` does not depend on a specific GGUF reader).
-- HuggingFace `tokenizer.json` parser (`serde` / `serde_json`, feature-gated if
-  desired) covering normalizer, pre-tokenizer, model (BPE/Unigram), added
+- High-level `Tokenizer` and `TokenizerBuilder` (`src/tokenizer.rs`) uniting
+  special-token matching, normalization, pre-tokenization, subword encoding,
+  decoding, streaming UTF-8 detokenization, `encode_literal`, BOS/EOS/EOG IDs,
+  and runtime special-token registration.
+- Format-agnostic GGUF metadata builder (`GgufTokenizerMeta`,
+  `Tokenizer::from_gguf` in `src/gguf.rs`) accepting parsed GGUF metadata fields
+  without coupling `toks` to any GGUF binary reader, covering `gpt2`, `llama`,
+  `gemma4`, and `t5`.
+- HuggingFace `tokenizer.json` parser (`Tokenizer::from_hf_json`,
+  `Tokenizer::from_hf_file` in `src/hf.rs`) backed by pure-Rust `serde` and
+  `serde_json`, covering normalizer, pre-tokenizer, model (BPE/Unigram), added
   tokens, post-processor, and decoder.
-- Sidecar-vs-GGUF sampled consistency checker (detecting stray `tokenizer.json`
-  files in multi-model directories with safe fallback to embedded GGUF vocab).
+- Sidecar-vs-GGUF sampled consistency checker (`check_sidecar_vocab`,
+  `SidecarMismatch` in `src/gguf.rs`) for detecting stray `tokenizer.json` files
+  in multi-model directories with safe fallback to embedded GGUF vocab.
 
 ### 6. `infr` and `toktrie` integration
 

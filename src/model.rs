@@ -38,6 +38,13 @@ impl Model {
             Self::Unigram(unigram) => unigram.vocab(),
         }
     }
+
+    pub(crate) fn vocab_mut(&mut self) -> &mut Vocab {
+        match self {
+            Self::Bpe(bpe) => bpe.vocab_mut(),
+            Self::Unigram(unigram) => unigram.vocab_mut(),
+        }
+    }
 }
 
 impl From<BpeModel> for Model {

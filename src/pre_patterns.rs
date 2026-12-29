@@ -201,3 +201,28 @@ pub const GGUF_PRE_SPECS: &[(&str, GgufPreSplit)] = &[
     ("trillion", GgufPreSplit::Gpt2),
     ("granite-docling", GgufPreSplit::Gpt2),
 ];
+
+/// Returns the default `ignore_merges` flag for a GGUF `tokenizer.ggml.pre` name, matching
+/// `llama.cpp`'s `llama_vocab::impl::load`.
+#[must_use]
+pub fn gguf_pre_ignore_merges(name: &str) -> bool {
+    matches!(
+        name,
+        "qwen4"
+            | "inkling2"
+            | "llama3"
+            | "llama-v3"
+            | "llama-bpe"
+            | "falcon3"
+            | "falcon-h1"
+            | "midm-2.0"
+            | "jina-v5-nano"
+            | "lfm2"
+            | "glm4"
+            | "glm5"
+            | "tekken"
+            | "pixtral"
+            | "tekken-num3"
+            | "minicpm5"
+    )
+}
