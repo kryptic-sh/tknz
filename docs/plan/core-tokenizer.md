@@ -59,16 +59,18 @@ dependencies) in `infr` and standalone consumers.
   over a byte-prefix trie for T5, XLNet, and Unigram-based LLMs, unified with
   BPE via `Model` (`src/model.rs`).
 
-### 4. Decoders and linear-time streaming UTF-8 decode
+### 4. Decoders and linear-time streaming UTF-8 decode (implemented)
 
-- Composable decoder pipeline: `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`
-  (`▁` -> `' '`), `Fuse`, `Strip`, `Metaspace`, `Sequence`.
-- Streamability validator (`decoder_route`) classifying pipelines into
-  `ByteLevel`, `ByteFallback`, or `Text` routes and rejecting unstreamable
-  chains up front.
-- `StreamDecoder` holding bounded state (pending incomplete UTF-8 bytes + left
-  context token) with per-byte vs. per-sequence U+FFFD replacement matching
-  `ByteFallback` and `ByteLevel`, plus marker token passthrough.
+- Composable decoder pipeline (`Decoder` in `src/decoder.rs`): `ByteLevel`,
+  `ByteFallback` (`<0xXX>`), `Replace` (`▁` -> `' '`), `Fuse`, `Strip`,
+  `Metaspace`, and `Sequence`, with batch `Decoder::decode`.
+- Streamability validator (`DecoderRoute`, `Decoder::stream_route`) classifying
+  pipelines into `ByteLevel`, `ByteFallback`, or `Text` routes and rejecting
+  unstreamable chains up front with `Error::Unsupported`.
+- `StreamDecoder` and `StreamConfig` (`src/stream.rs`) holding bounded O(1)
+  state (pending incomplete UTF-8 bytes `< 4` bytes + left-context token) with
+  per-byte vs. per-sequence U+FFFD replacement matching `ByteFallback` and
+  `ByteLevel`, plus explicit marker token passthrough.
 
 ### 5. Loaders: GGUF metadata and HuggingFace `tokenizer.json`
 

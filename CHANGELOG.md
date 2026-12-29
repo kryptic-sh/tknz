@@ -38,6 +38,14 @@ and this project adheres to
   dynamic programming, `<0xXX>` byte fallback, and `<unk>` fusion.
 - Unified `Model` enum (`src/model.rs`) dispatching `Model::Bpe` and
   `Model::Unigram` encoding through `Model::encode_piece`.
+- Composable decoder pipeline (`Decoder`, `DecoderRoute` in `src/decoder.rs`)
+  supporting `ByteLevel`, `ByteFallback`, `Replace`, `Fuse`, `Strip`,
+  `Metaspace`, and `Sequence`, batch `Decoder::decode` with token-ID validation
+  and special/user-defined filtering, and `Decoder::stream_route` validation.
+- Linear-time, O(1)-memory streaming UTF-8 detokenizer (`StreamDecoder`,
+  `StreamConfig` in `src/stream.rs`) with bounded incomplete-UTF-8 buffering,
+  per-byte vs. per-sequence U+FFFD replacement, leading-space context handling,
+  and explicit marker token passthrough.
 - Implementation plan in `docs/plan/core-tokenizer.md`.
 - CI, weekly cron (`cargo-deny`, `cargo-audit`, Miri), and crates.io publish
   workflows built on `kryptic-sh/actions`.

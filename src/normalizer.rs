@@ -37,6 +37,19 @@ impl ReplacePattern {
         })?;
         Ok(Self::Regex(compiled))
     }
+
+    pub(crate) fn replace<'a>(&self, text: &'a str, content: &str) -> Result<Cow<'a, str>> {
+        match self {
+            Self::Literal(lit) => {
+                if lit.is_empty() || !text.contains(lit.as_str()) {
+                    Ok(Cow::Borrowed(text))
+                } else {
+                    Ok(Cow::Owned(text.replace(lit.as_str(), content)))
+                }
+            }
+            Self::Regex(regex) => replace_regex(regex, text, content),
+        }
+    }
 }
 
 /// Text normalizer applied to raw text segments prior to pre-tokenization.
@@ -125,16 +138,7 @@ impl Normalizer {
     pub fn normalize<'a>(&self, text: &'a str) -> Result<Cow<'a, str>> {
         match self {
             Self::Identity => Ok(Cow::Borrowed(text)),
-            Self::Replace { pattern, content } => match pattern {
-                ReplacePattern::Literal(lit) => {
-                    if lit.is_empty() || !text.contains(lit.as_str()) {
-                        Ok(Cow::Borrowed(text))
-                    } else {
-                        Ok(Cow::Owned(text.replace(lit.as_str(), content.as_str())))
-                    }
-                }
-                ReplacePattern::Regex(regex) => replace_regex(regex, text, content),
-            },
+            Self::Replace { pattern, content } => pattern.replace(text, content),
             Self::Prepend { prefix } => {
                 if text.is_empty() || prefix.is_empty() {
                     Ok(Cow::Borrowed(text))

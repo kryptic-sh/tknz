@@ -7,12 +7,14 @@
 
 mod bpe;
 mod byte_level;
+mod decoder;
 mod error;
 mod model;
 mod normalizer;
 mod pre_patterns;
 mod pre_tokenizer;
 mod special;
+mod stream;
 mod unigram;
 mod vocab;
 
@@ -24,6 +26,8 @@ pub use byte_level::byte_to_char;
 pub use byte_level::char_to_byte;
 pub use byte_level::decode_bytes;
 pub use byte_level::encode_bytes;
+pub use decoder::Decoder;
+pub use decoder::DecoderRoute;
 pub use error::Error;
 pub use error::Result;
 pub use model::Model;
@@ -37,6 +41,8 @@ pub use special::Segment;
 pub use special::SpecialMatcher;
 pub use special::SpecialStrip;
 pub use special::should_skip_on_decode;
+pub use stream::StreamConfig;
+pub use stream::StreamDecoder;
 pub use unigram::UnigramConfig;
 pub use unigram::UnigramModel;
 pub use vocab::Vocab;
