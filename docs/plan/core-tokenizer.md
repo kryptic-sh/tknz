@@ -46,15 +46,18 @@ dependencies) in `infr` and standalone consumers.
   (`Normalizer`, `ReplacePattern` in `src/normalizer.rs`: `Identity`, `Replace`,
   `Prepend`, `Strip`, `Nfc`, `Nfkc`, `Sequence`).
 
-### 3. BPE, SentencePiece, and Unigram encoders
+### 3. BPE, SentencePiece, and Unigram encoders (implemented)
 
-- Priority-queue / linked-list BPE merge loop supporting `ignore_merges` (whole
-  pre-token vocab fast path) and optional `kimi-k2` empty-merges mode.
-- SentencePiece BPE with score-reconstructed merges (`llama`, `gemma3`) and
-  explicit merges (`gemma4`), including `<0xXX>` byte fallback and Gemma-4
-  `<eos>` control override.
-- Unigram Viterbi encoder (`tokenizer.ggml.model == "unigram"` / HF Unigram) for
-  T5, XLNet, and Unigram-based LLMs.
+- Priority-queue / doubly-linked-list BPE encoder (`BpeModel`, `BpeConfig` in
+  `src/bpe.rs`) supporting `ignore_merges` (whole pre-token vocab fast path),
+  empty-merges mode (`BpeModel::without_merges` for `kimi-k2`), `<0xXX>` byte
+  fallback, and `<unk>` fusion.
+- SentencePiece BPE with score-reconstructed merges (`BpeModel::from_spm_scores`
+  for `llama`, `gemma3`) and explicit merges (`BpeModel::new` for `gemma4`),
+  including `<0xXX>` byte fallback and Gemma-4 `<eos>` control override support.
+- Unigram Viterbi encoder (`UnigramModel`, `UnigramConfig` in `src/unigram.rs`)
+  over a byte-prefix trie for T5, XLNet, and Unigram-based LLMs, unified with
+  BPE via `Model` (`src/model.rs`).
 
 ### 4. Decoders and linear-time streaming UTF-8 decode
 

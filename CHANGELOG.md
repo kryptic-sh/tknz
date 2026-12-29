@@ -28,6 +28,16 @@ and this project adheres to
   `src/pre_tokenizer.rs`) supporting `Split`, `ByteLevel`, `Metaspace`,
   `Digits`, `Sequence`, and built-in `PreTokenizer::from_gguf_pre` regex tables
   for all modern GGUF BPE model families via pure-Rust `fancy-regex`.
+- BPE and SentencePiece BPE encoder (`BpeModel`, `BpeConfig` in `src/bpe.rs`)
+  using an O(N log N) doubly-linked symbol list and min-heap priority queue,
+  supporting explicit merges, SentencePiece score-reconstructed merges
+  (`BpeModel::from_spm_scores`), `ignore_merges`, empty-merge vocabularies
+  (`BpeModel::without_merges`), `<0xXX>` byte fallback, and `<unk>` fusion.
+- Unigram Viterbi encoder (`UnigramModel`, `UnigramConfig` in `src/unigram.rs`)
+  with a compact byte-prefix trie, `f64`-accumulated log-probability Viterbi
+  dynamic programming, `<0xXX>` byte fallback, and `<unk>` fusion.
+- Unified `Model` enum (`src/model.rs`) dispatching `Model::Bpe` and
+  `Model::Unigram` encoding through `Model::encode_piece`.
 - Implementation plan in `docs/plan/core-tokenizer.md`.
 - CI, weekly cron (`cargo-deny`, `cargo-audit`, Miri), and crates.io publish
   workflows built on `kryptic-sh/actions`.

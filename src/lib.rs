@@ -5,22 +5,28 @@
 
 #![forbid(unsafe_code)]
 
+mod bpe;
 mod byte_level;
 mod error;
+mod model;
 mod normalizer;
 mod pre_patterns;
 mod pre_tokenizer;
 mod special;
+mod unigram;
 mod vocab;
 
 use std::fmt;
 
+pub use bpe::BpeConfig;
+pub use bpe::BpeModel;
 pub use byte_level::byte_to_char;
 pub use byte_level::char_to_byte;
 pub use byte_level::decode_bytes;
 pub use byte_level::encode_bytes;
 pub use error::Error;
 pub use error::Result;
+pub use model::Model;
 pub use normalizer::Normalizer;
 pub use normalizer::ReplacePattern;
 pub use pre_tokenizer::DEFAULT_METASPACE_REPLACEMENT;
@@ -31,6 +37,8 @@ pub use special::Segment;
 pub use special::SpecialMatcher;
 pub use special::SpecialStrip;
 pub use special::should_skip_on_decode;
+pub use unigram::UnigramConfig;
+pub use unigram::UnigramModel;
 pub use vocab::Vocab;
 pub use vocab::VocabBuilder;
 
