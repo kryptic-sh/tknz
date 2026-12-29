@@ -19,6 +19,15 @@ and this project adheres to
   (`src/special.rs`) for deterministic longest-match special and user-defined
   token partitioning with `lstrip`, `rstrip`, `single_word`, and `normalized`
   support.
+- GPT-2 256-byte bijection (`byte_to_char`, `char_to_byte`, `encode_bytes`,
+  `decode_bytes` in `src/byte_level.rs`) backed by O(1) constant lookup tables.
+- Composable text normalizers (`Normalizer`, `ReplacePattern` in
+  `src/normalizer.rs`) supporting `Identity`, literal and regex `Replace`,
+  `Prepend`, `Strip`, `Nfc`, `Nfkc`, and `Sequence`.
+- Pre-tokenizers (`PreTokenizer`, `SplitBehavior`, `PrependScheme` in
+  `src/pre_tokenizer.rs`) supporting `Split`, `ByteLevel`, `Metaspace`,
+  `Digits`, `Sequence`, and built-in `PreTokenizer::from_gguf_pre` regex tables
+  for all modern GGUF BPE model families via pure-Rust `fancy-regex`.
 - Implementation plan in `docs/plan/core-tokenizer.md`.
 - CI, weekly cron (`cargo-deny`, `cargo-audit`, Miri), and crates.io publish
   workflows built on `kryptic-sh/actions`.

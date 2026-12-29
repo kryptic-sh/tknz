@@ -30,18 +30,21 @@ dependencies) in `infr` and standalone consumers.
   control/unknown (`token_type == 2 | 3`) and `special == true` tokens skipped
   when `skip_special_tokens = true`.
 
-### 2. Pre-tokenizers and normalizers
+### 2. Pre-tokenizers and normalizers (implemented)
 
-- Pure-Rust regex engine (`fancy-regex` or `regex` with pre-compiled tables)
-  covering every `tokenizer.ggml.pre` family used by modern LLMs: GPT-2,
+- Pure-Rust `fancy-regex` pre-tokenizers (`PreTokenizer`, `SplitBehavior`,
+  `PrependScheme` in `src/pre_tokenizer.rs` and `src/pre_patterns.rs`) covering
+  every `tokenizer.ggml.pre` family used by modern LLMs: GPT-2,
   Llama-3/GLM-4/DBRX, Llama-4/GPT-4o/MiniMax, Qwen2/Qwen3.5/Qwen4,
   DeepSeek-LLM/Coder/V3/JoyAI, Tekken/Pixtral, Kimi-K2, Command-R/Tiny-Aya,
-  BailingMoE, MiniCPM, AFMoE, Zonos.
-- Byte-level alphabet mapping (GPT-2 256-byte bijection) and SentencePiece
-  metaspace (`▁`, `PrependScheme`: Always, First, Never) normalizer and
+  BailingMoE, MiniCPM5, AFMoE, Mellum, Zonos3.
+- Byte-level alphabet mapping (`byte_to_char`, `char_to_byte`, `encode_bytes`,
+  `decode_bytes` in `src/byte_level.rs`) with O(1) constant lookup tables and
+  SentencePiece metaspace (`▁`, `PrependScheme`: `Always`, `First`, `Never`)
   pre-tokenizer.
-- Sequence combinators for multi-step pre-tokenizers and normalizers (`Replace`,
-  `Prepend`, `NFC`/`NFKC`, `Strip`).
+- Sequence combinators for multi-step pre-tokenizers and normalizers
+  (`Normalizer`, `ReplacePattern` in `src/normalizer.rs`: `Identity`, `Replace`,
+  `Prepend`, `Strip`, `Nfc`, `Nfkc`, `Sequence`).
 
 ### 3. BPE, SentencePiece, and Unigram encoders
 

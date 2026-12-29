@@ -5,14 +5,28 @@
 
 #![forbid(unsafe_code)]
 
+mod byte_level;
 mod error;
+mod normalizer;
+mod pre_patterns;
+mod pre_tokenizer;
 mod special;
 mod vocab;
 
 use std::fmt;
 
+pub use byte_level::byte_to_char;
+pub use byte_level::char_to_byte;
+pub use byte_level::decode_bytes;
+pub use byte_level::encode_bytes;
 pub use error::Error;
 pub use error::Result;
+pub use normalizer::Normalizer;
+pub use normalizer::ReplacePattern;
+pub use pre_tokenizer::DEFAULT_METASPACE_REPLACEMENT;
+pub use pre_tokenizer::PreTokenizer;
+pub use pre_tokenizer::PrependScheme;
+pub use pre_tokenizer::SplitBehavior;
 pub use special::Segment;
 pub use special::SpecialMatcher;
 pub use special::SpecialStrip;

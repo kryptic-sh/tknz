@@ -14,6 +14,8 @@ categories = ["text-processing", "parsing"]
 exclude = ["/.github/", "/docs/", "/AGENTS.md", "/.cargo/", "/.git-blame-ignore-revs"]
 
 [dependencies]
+fancy-regex = "0.17"
+unicode-normalization = "0.1"
 
 [lints.clippy]
 or_fun_call = "deny"
