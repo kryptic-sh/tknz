@@ -25,6 +25,8 @@ use crate::Tokenizer;
 use crate::UnigramConfig;
 use crate::UnigramModel;
 use crate::Vocab;
+use crate::WordPieceConfig;
+use crate::WordPieceModel;
 use crate::decoder::parse_hex_byte_token;
 
 /// Upper bound on sparse vocabulary size constructed from JSON token IDs to prevent accidental OOM
@@ -34,11 +36,12 @@ const MAX_JSON_VOCAB_SIZE: usize = 16_777_216;
 impl Tokenizer {
     /// Parses a HuggingFace `tokenizer.json` payload into a [`Tokenizer`].
     ///
-    /// Supports `BPE` and `Unigram` models, `added_tokens` (`lstrip`, `rstrip`, `single_word`,
-    /// `normalized`, `special`), `normalizer` (`NFC`, `NFKC`, `Replace`, `Prepend`, `Strip`,
-    /// `Sequence`), `pre_tokenizer` (`ByteLevel`, `Split`, `Metaspace`, `Digits`, `Sequence`),
-    /// `decoder` (`ByteLevel`, `ByteFallback`, `Replace`, `Fuse`, `Strip`, `Metaspace`,
-    /// `Sequence`), and `post_processor` (`TemplateProcessing`, `ByteLevel`, `Sequence`).
+    /// Supports `BPE`, `Unigram`, and `WordPiece` models, `added_tokens` (`lstrip`, `rstrip`,
+    /// `single_word`, `normalized`, `special`), `normalizer` (`NFC`, `NFKC`, `Replace`, `Prepend`,
+    /// `Strip`, `BertNormalizer`, `Sequence`), `pre_tokenizer` (`ByteLevel`, `Split`,
+    /// `Metaspace`, `Digits`, `BertPreTokenizer`, `Sequence`), `decoder` (`ByteLevel`,
+    /// `ByteFallback`, `Replace`, `Fuse`, `Strip`, `Metaspace`, `WordPiece`, `Sequence`), and
+    /// `post_processor` (`TemplateProcessing`, `BertProcessing`, `ByteLevel`, `Sequence`).
     ///
     /// # Errors
     ///
@@ -162,6 +165,17 @@ struct HfUnigramModel {
     byte_fallback: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct HfWordPieceModel {
+    vocab: HashMap<String, u32>,
+    #[serde(default)]
+    unk_token: Option<String>,
+    #[serde(default)]
+    continuing_subword_prefix: Option<String>,
+    #[serde(default)]
+    max_input_chars_per_word: Option<usize>,
+}
+
 #[derive(Default)]
 struct PostProcessorInfo {
     bos_id: Option<TokenId>,
@@ -177,6 +191,12 @@ fn parse_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Opt
         None if val.get("vocab").is_some_and(Value::is_object) && val.get("merges").is_some() => {
             "BPE"
         }
+        None if val.get("vocab").is_some_and(Value::is_object)
+            && (val.get("continuing_subword_prefix").is_some()
+                || val.get("max_input_chars_per_word").is_some()) =>
+        {
+            "WordPiece"
+        }
         None if val.get("vocab").is_some_and(Value::is_array) => "Unigram",
         None => {
             return Err(Error::InvalidFormat(
@@ -188,42 +208,46 @@ fn parse_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Opt
     match model_type {
         "BPE" => parse_bpe_model(val, added_tokens),
         "Unigram" => parse_unigram_model(val, added_tokens),
+        "WordPiece" => parse_wordpiece_model(val, added_tokens),
         other => Err(Error::Unsupported(format!(
             "unsupported HF tokenizer model type {other:?}"
         ))),
     }
 }
 
-fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Option<TokenId>)> {
-    let raw: HfBpeModel = serde_json::from_value(val.clone())
-        .map_err(|e| Error::InvalidFormat(format!("invalid HF BPE model: {e}")))?;
-
-    let max_id = raw
-        .vocab
+fn build_vocab_from_map(
+    raw_vocab: &HashMap<String, u32>,
+    added_tokens: &[HfAddedToken],
+    unk_token: Option<&str>,
+    model_label: &str,
+) -> Result<(Vocab, Option<TokenId>)> {
+    let max_id = raw_vocab
         .values()
         .copied()
         .chain(added_tokens.iter().map(|t| t.id))
         .max();
     let Some(max_id) = max_id else {
-        return Err(Error::InvalidFormat(
-            "HF BPE model vocabulary must not be empty".to_owned(),
-        ));
+        return Err(Error::InvalidFormat(format!(
+            "HF {model_label} model vocabulary must not be empty"
+        )));
     };
 
     let vocab_len = usize::try_from(max_id)
         .ok()
         .and_then(|n| n.checked_add(1))
-        .ok_or_else(|| Error::InvalidFormat("HF BPE vocabulary size overflow".to_owned()))?;
+        .ok_or_else(|| {
+            Error::InvalidFormat(format!("HF {model_label} vocabulary size overflow"))
+        })?;
     if vocab_len > MAX_JSON_VOCAB_SIZE {
         return Err(Error::InvalidFormat(format!(
-            "HF BPE vocabulary size ({vocab_len}) exceeds limit ({MAX_JSON_VOCAB_SIZE})"
+            "HF {model_label} vocabulary size ({vocab_len}) exceeds limit ({MAX_JSON_VOCAB_SIZE})"
         )));
     }
 
     let mut pieces = vec![String::new(); vocab_len];
     let mut kinds = vec![TokenKind::Unused; vocab_len];
 
-    for (piece, id) in &raw.vocab {
+    for (piece, id) in raw_vocab {
         let idx = usize::try_from(*id)
             .map_err(|_| Error::InvalidFormat(format!("token id {id} does not fit in usize")))?;
         pieces[idx].clone_from(piece);
@@ -248,7 +272,7 @@ fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model,
         added_by_id.insert(tok.id, tok);
     }
 
-    if let Some(&id) = raw.unk_token.as_deref().and_then(|u| raw.vocab.get(u)) {
+    if let Some(&id) = unk_token.and_then(|u| raw_vocab.get(u)) {
         let idx = usize::try_from(id).map_err(|_| {
             Error::InvalidFormat(format!("unk token id {id} does not fit in usize"))
         })?;
@@ -269,8 +293,16 @@ fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model,
         }
     }
     let vocab = vb.build()?;
+    let unk_id = unk_token.and_then(|piece| vocab.id(piece));
+    Ok((vocab, unk_id))
+}
 
-    let unk_id = raw.unk_token.as_deref().and_then(|piece| vocab.id(piece));
+fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Option<TokenId>)> {
+    let raw: HfBpeModel = serde_json::from_value(val.clone())
+        .map_err(|e| Error::InvalidFormat(format!("invalid HF BPE model: {e}")))?;
+
+    let (vocab, unk_id) =
+        build_vocab_from_map(&raw.vocab, added_tokens, raw.unk_token.as_deref(), "BPE")?;
 
     let mut merge_pairs: Vec<(String, String)> = Vec::with_capacity(raw.merges.len());
     for merge in raw.merges {
@@ -292,6 +324,28 @@ fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model,
 
     let model = BpeModel::new(vocab, &merge_pairs, cfg)?;
     Ok((Model::Bpe(model), unk_id))
+}
+
+fn parse_wordpiece_model(
+    val: &Value,
+    added_tokens: &[HfAddedToken],
+) -> Result<(Model, Option<TokenId>)> {
+    let raw: HfWordPieceModel = serde_json::from_value(val.clone())
+        .map_err(|e| Error::InvalidFormat(format!("invalid HF WordPiece model: {e}")))?;
+
+    let unk_str = raw.unk_token.as_deref().or(Some("[UNK]"));
+    let (vocab, unk_id) = build_vocab_from_map(&raw.vocab, added_tokens, unk_str, "WordPiece")?;
+
+    let mut cfg = WordPieceConfig::new().with_unk_token(unk_id);
+    if let Some(prefix) = raw.continuing_subword_prefix {
+        cfg = cfg.with_continuing_subword_prefix(prefix);
+    }
+    if let Some(max_chars) = raw.max_input_chars_per_word {
+        cfg = cfg.with_max_input_chars_per_word(max_chars);
+    }
+
+    let model = WordPieceModel::new(vocab, cfg)?;
+    Ok((Model::WordPiece(model), unk_id))
 }
 
 fn parse_unigram_model(
@@ -415,15 +469,33 @@ fn parse_normalizer(val: &Value) -> Result<Normalizer> {
             Ok(Normalizer::prepend(prepend))
         }
         "Strip" => {
-            let left = val
-                .get("strip_left")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let right = val
-                .get("strip_right")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let left =
+                parse_bool_or_default(val.get("strip_left"), true, "Strip normalizer strip_left")?;
+            let right = parse_bool_or_default(
+                val.get("strip_right"),
+                true,
+                "Strip normalizer strip_right",
+            )?;
             Ok(Normalizer::strip(left, right))
+        }
+        "BertNormalizer" => {
+            let clean_text =
+                parse_bool_or_default(val.get("clean_text"), true, "BertNormalizer clean_text")?;
+            let handle_chinese_chars = parse_bool_or_default(
+                val.get("handle_chinese_chars"),
+                true,
+                "BertNormalizer handle_chinese_chars",
+            )?;
+            let strip_accents =
+                parse_opt_bool(val.get("strip_accents"), "BertNormalizer strip_accents")?;
+            let lowercase =
+                parse_bool_or_default(val.get("lowercase"), true, "BertNormalizer lowercase")?;
+            Ok(Normalizer::bert(
+                clean_text,
+                handle_chinese_chars,
+                strip_accents,
+                lowercase,
+            ))
         }
         "Sequence" => {
             let items = required_array(val, "normalizers", "Sequence normalizer")?;
@@ -489,6 +561,7 @@ fn parse_pre_tokenizer(val: &Value) -> Result<PreTokenizer> {
                 .unwrap_or(false);
             Ok(PreTokenizer::digits(individual_digits))
         }
+        "BertPreTokenizer" => Ok(PreTokenizer::Bert),
         "Sequence" => {
             let items = required_array(val, "pretokenizers", "Sequence pre_tokenizer")?;
             let mut steps = Vec::with_capacity(items.len());
@@ -544,6 +617,20 @@ fn parse_decoder(val: &Value) -> Result<Decoder> {
             let prepend_scheme = parse_prepend_scheme(val)?;
             Ok(Decoder::metaspace(replacement, prepend_scheme))
         }
+        "WordPiece" => {
+            let prefix = match val.get("prefix") {
+                None | Some(Value::Null) => "##",
+                Some(Value::String(s)) => s.as_str(),
+                Some(_) => {
+                    return Err(Error::InvalidFormat(
+                        "WordPiece decoder \"prefix\" must be a string".to_owned(),
+                    ));
+                }
+            };
+            let cleanup =
+                parse_bool_or_default(val.get("cleanup"), true, "WordPiece decoder cleanup")?;
+            Ok(Decoder::word_piece(prefix, cleanup))
+        }
         "Sequence" => {
             let items = required_array(val, "decoders", "Sequence decoder")?;
             let mut steps = Vec::with_capacity(items.len());
@@ -566,6 +653,7 @@ fn parse_post_processor(val: &Value) -> Result<PostProcessorInfo> {
     match ty {
         "ByteLevel" => Ok(PostProcessorInfo::default()),
         "TemplateProcessing" => parse_template_processing(val),
+        "BertProcessing" => parse_bert_processing(val),
         "Sequence" => {
             let items = required_array(val, "processors", "Sequence post_processor")?;
             let mut merged = PostProcessorInfo::default();
@@ -643,6 +731,31 @@ fn parse_template_processing(val: &Value) -> Result<PostProcessorInfo> {
     Ok(info)
 }
 
+fn parse_bert_processing(val: &Value) -> Result<PostProcessorInfo> {
+    let parse_pair = |field: &str| -> Result<TokenId> {
+        let arr = required_array(val, field, "BertProcessing post_processor")?;
+        let raw = arr.get(1).and_then(Value::as_u64).ok_or_else(|| {
+            Error::InvalidFormat(format!("BertProcessing {field:?} must be [token, id]"))
+        })?;
+        let id_u32 = u32::try_from(raw).map_err(|_| {
+            Error::InvalidFormat(format!(
+                "BertProcessing {field:?} id {raw} exceeds u32::MAX"
+            ))
+        })?;
+        Ok(TokenId::new(id_u32))
+    };
+
+    let cls_id = parse_pair("cls")?;
+    let sep_id = parse_pair("sep")?;
+    Ok(PostProcessorInfo {
+        bos_id: Some(cls_id),
+        eos_id: Some(sep_id),
+        eog_ids: vec![sep_id],
+        add_bos: true,
+        add_eos: true,
+    })
+}
+
 fn parse_split_behavior(s: &str) -> Result<SplitBehavior> {
     match s {
         "Isolated" => Ok(SplitBehavior::Isolated),
@@ -708,6 +821,24 @@ fn parse_usize_or_zero(val: Option<&Value>, label: &str) -> Result<usize> {
         .ok_or_else(|| Error::InvalidFormat(format!("{label} must be a non-negative integer")))?;
     usize::try_from(raw)
         .map_err(|_| Error::InvalidFormat(format!("{label} value {raw} exceeds usize")))
+}
+
+fn parse_bool_or_default(val: Option<&Value>, default: bool, label: &str) -> Result<bool> {
+    match val {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(Error::InvalidFormat(format!("{label} must be a boolean"))),
+    }
+}
+
+fn parse_opt_bool(val: Option<&Value>, label: &str) -> Result<Option<bool>> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(Error::InvalidFormat(format!(
+            "{label} must be a boolean or null"
+        ))),
+    }
 }
 
 fn required_str<'a>(val: &'a Value, field: &str, context: &str) -> Result<&'a str> {
@@ -955,25 +1086,99 @@ mod tests {
     }
 
     #[test]
+    fn hf_json_wordpiece_with_bert_pipeline_and_bert_processing() {
+        let payload = json!({
+            "version": "1.0",
+            "added_tokens": [
+                {"id": 0, "content": "[PAD]", "special": true},
+                {"id": 100, "content": "[UNK]", "special": true},
+                {"id": 101, "content": "[CLS]", "special": true},
+                {"id": 102, "content": "[SEP]", "special": true}
+            ],
+            "normalizer": {
+                "type": "BertNormalizer",
+                "clean_text": true,
+                "handle_chinese_chars": true,
+                "strip_accents": null,
+                "lowercase": true
+            },
+            "pre_tokenizer": {"type": "BertPreTokenizer"},
+            "post_processor": {
+                "type": "BertProcessing",
+                "sep": ["[SEP]", 102],
+                "cls": ["[CLS]", 101]
+            },
+            "decoder": {
+                "type": "WordPiece",
+                "prefix": "##",
+                "cleanup": true
+            },
+            "model": {
+                "type": "WordPiece",
+                "unk_token": "[UNK]",
+                "continuing_subword_prefix": "##",
+                "max_input_chars_per_word": 12,
+                "vocab": {
+                    "[PAD]": 0,
+                    "[UNK]": 100,
+                    "[CLS]": 101,
+                    "[SEP]": 102,
+                    "un": 200,
+                    "##aff": 201,
+                    "##able": 202,
+                    "ap": 203,
+                    "##fel": 204,
+                    "我": 205,
+                    "!": 206
+                }
+            }
+        });
+
+        let tok = Tokenizer::from_hf_json(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(tok.bos_id(), Some(TokenId::new(101)));
+        assert_eq!(tok.eos_id(), Some(TokenId::new(102)));
+        assert_eq!(tok.unk_id(), Some(TokenId::new(100)));
+        assert!(tok.add_bos());
+        assert!(tok.add_eos());
+
+        let ids = tok.encode("Äpfel unaffable 我!", true).unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                TokenId::new(101),
+                TokenId::new(203),
+                TokenId::new(204),
+                TokenId::new(200),
+                TokenId::new(201),
+                TokenId::new(202),
+                TokenId::new(205),
+                TokenId::new(206),
+                TokenId::new(102),
+            ]
+        );
+        assert_eq!(tok.decode(&ids, true).unwrap(), "apfel unaffable 我!");
+    }
+
+    #[test]
     fn hf_json_rejects_malformed_and_unsupported_inputs() {
         assert!(matches!(
             Tokenizer::from_hf_json(b"{not json"),
             Err(Error::InvalidFormat(_))
         ));
 
-        let wordpiece = json!({
+        let unknown_model = json!({
             "model": {
-                "type": "WordPiece",
+                "type": "CustomModel",
                 "vocab": {"[UNK]": 0}
             }
         });
         assert!(matches!(
-            Tokenizer::from_hf_json(&serde_json::to_vec(&wordpiece).unwrap()),
+            Tokenizer::from_hf_json(&serde_json::to_vec(&unknown_model).unwrap()),
             Err(Error::Unsupported(_))
         ));
 
         let bad_norm = json!({
-            "normalizer": {"type": "BertNormalizer"},
+            "normalizer": {"type": "CustomNormalizer"},
             "model": {
                 "type": "BPE",
                 "vocab": {"a": 0},

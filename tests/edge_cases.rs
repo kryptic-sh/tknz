@@ -504,3 +504,130 @@ fn gguf_sidecar_checker_and_strip_policies_behave_as_expected() {
     assert_eq!(ids[0], TokenId::new(assistant_id));
     assert_eq!(ids[1], phi.token_to_id("▁hi").unwrap());
 }
+
+#[test]
+fn wordpiece_bert_edge_cases_cover_gguf_wpm_and_hf_wordpiece_pipelines() {
+    // 1) GGUF `bert` (`WPM` with `▁` word-initial prefix, [CLS]/[SEP], accent/CJK/control/UNK).
+    let gguf_meta = GgufTokenizerMeta {
+        model: "bert".to_owned(),
+        tokens: vec![
+            "[PAD]".to_owned(),
+            "[UNK]".to_owned(),
+            "[CLS]".to_owned(),
+            "[SEP]".to_owned(),
+            "▁hello".to_owned(),
+            "▁world".to_owned(),
+            "▁!".to_owned(),
+            "▁cu".to_owned(),
+            "a".to_owned(),
+            "▁viet".to_owned(),
+            "▁天".to_owned(),
+        ],
+        token_types: Some(vec![3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 1]),
+        pad_token_id: Some(0),
+        unk_token_id: Some(1),
+        cls_token_id: Some(2),
+        sep_token_id: Some(3),
+        ..Default::default()
+    };
+    let gguf_tok = Tokenizer::from_gguf(&gguf_meta).unwrap();
+    assert_eq!(gguf_tok.decoder_route().unwrap(), DecoderRoute::Text);
+
+    let gguf_ids = gguf_tok
+        .encode("  HELLO\u{200B}   Cửa Việt天! unknownword ", true)
+        .unwrap();
+    assert_eq!(
+        gguf_ids,
+        vec![
+            TokenId::new(2),  // [CLS]
+            TokenId::new(4),  // ▁hello
+            TokenId::new(7),  // ▁cu
+            TokenId::new(8),  // a
+            TokenId::new(9),  // ▁viet
+            TokenId::new(10), // ▁天
+            TokenId::new(6),  // ▁!
+            TokenId::new(1),  // [UNK]
+            TokenId::new(3),  // [SEP]
+        ]
+    );
+    let gguf_decoded = gguf_tok.decode(&gguf_ids, true).unwrap();
+    assert_eq!(gguf_decoded, "hello cua viet 天 !");
+    assert_eq!(
+        stream_per_token(&gguf_tok, &gguf_ids, StreamConfig::new()),
+        gguf_decoded
+    );
+
+    // 2) HuggingFace WordPiece (`##` prefix, cleanup=true vs cleanup=false, max_input_chars_per_word).
+    let hf_payload = r###"{
+        "version": "1.0",
+        "added_tokens": [
+            {"id": 0, "content": "[UNK]", "special": true},
+            {"id": 1, "content": "[CLS]", "special": true},
+            {"id": 2, "content": "[SEP]", "special": true}
+        ],
+        "normalizer": {
+            "type": "BertNormalizer",
+            "clean_text": true,
+            "handle_chinese_chars": true,
+            "strip_accents": null,
+            "lowercase": true
+        },
+        "pre_tokenizer": {"type": "BertPreTokenizer"},
+        "post_processor": {
+            "type": "BertProcessing",
+            "sep": ["[SEP]", 2],
+            "cls": ["[CLS]", 1]
+        },
+        "decoder": {
+            "type": "WordPiece",
+            "prefix": "##",
+            "cleanup": true
+        },
+        "model": {
+            "type": "WordPiece",
+            "unk_token": "[UNK]",
+            "continuing_subword_prefix": "##",
+            "max_input_chars_per_word": 6,
+            "vocab": {
+                "[UNK]": 0,
+                "[CLS]": 1,
+                "[SEP]": 2,
+                "don": 3,
+                "'": 4,
+                "t": 5,
+                "play": 6,
+                "##ing": 7,
+                "!": 8
+            }
+        }
+    }"###
+        .as_bytes();
+    let hf_tok = Tokenizer::from_hf_json(hf_payload).unwrap();
+    // "playing" has 7 chars (> 6), so it falls back to [UNK]; "don't!" stays segmented.
+    let hf_ids = hf_tok.encode("Don't! playing", true).unwrap();
+    assert_eq!(
+        hf_ids,
+        vec![
+            TokenId::new(1), // [CLS]
+            TokenId::new(3), // don
+            TokenId::new(4), // '
+            TokenId::new(5), // t
+            TokenId::new(8), // !
+            TokenId::new(0), // [UNK]
+            TokenId::new(2), // [SEP]
+        ]
+    );
+    assert_eq!(hf_tok.decode(&hf_ids, true).unwrap(), "don't!");
+
+    // With cleanup=false, streaming decode matches batch decode exactly.
+    let hf_stream_json = std::str::from_utf8(hf_payload)
+        .unwrap()
+        .replace("\"cleanup\": true", "\"cleanup\": false");
+    let hf_stream_tok = Tokenizer::from_hf_json(hf_stream_json.as_bytes()).unwrap();
+    assert_eq!(hf_stream_tok.decoder_route().unwrap(), DecoderRoute::Text);
+    let stream_ids = hf_stream_tok.encode("Don't!", false).unwrap();
+    assert_eq!(
+        stream_per_token(&hf_stream_tok, &stream_ids, StreamConfig::new()),
+        hf_stream_tok.decode(&stream_ids, true).unwrap()
+    );
+}

@@ -56,6 +56,14 @@ pub enum Decoder {
         /// Leading-metaspace stripping policy matching the corresponding pre-tokenizer.
         prepend_scheme: PrependScheme,
     },
+    /// WordPiece decoder stripping `prefix` (typically `"##"`) from continuing subwords and
+    /// inserting spaces between new words, with optional BERT punctuation/contraction cleanup.
+    WordPiece {
+        /// Continuing subword prefix stripped from non-initial pieces.
+        prefix: String,
+        /// Clean up spaces before punctuation and English contractions (`" ."`, `" 's"`, etc.).
+        cleanup: bool,
+    },
     /// Applies a sequence of decoders in order.
     Sequence(Vec<Self>),
 }
@@ -108,6 +116,15 @@ impl Decoder {
         Self::metaspace(DEFAULT_METASPACE_REPLACEMENT, prepend_scheme)
     }
 
+    /// Creates a [`Self::WordPiece`] decoder.
+    #[must_use]
+    pub fn word_piece(prefix: impl Into<String>, cleanup: bool) -> Self {
+        Self::WordPiece {
+            prefix: prefix.into(),
+            cleanup,
+        }
+    }
+
     /// Creates a [`Self::Sequence`] decoder.
     #[must_use]
     pub fn sequence(steps: Vec<Self>) -> Self {
@@ -117,7 +134,8 @@ impl Decoder {
     /// Classifies this decoder pipeline for incremental streaming via [`crate::StreamDecoder`].
     ///
     /// Accepted shapes:
-    /// - Pipelines without `ByteLevel` or `ByteFallback` -> [`DecoderRoute::Text`].
+    /// - Pipelines without `ByteLevel`, `ByteFallback`, or `WordPiece { cleanup: true, .. }` ->
+    ///   [`DecoderRoute::Text`].
     /// - `ByteLevel` followed only by zero or more `Fuse` stages -> [`DecoderRoute::ByteLevel`].
     /// - `ByteFallback` preceded only by `Replace("▁" -> " ")` stages and followed only by zero or
     ///   more `Fuse` stages, optionally ending with `Strip { content: ' ', left: 0..=1, right: 0 }`
@@ -125,8 +143,9 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`] if the pipeline contains a `ByteLevel` or `ByteFallback`
-    /// stage combined with steps that incremental byte streaming would bypass.
+    /// Returns [`Error::Unsupported`] if the pipeline contains `WordPiece { cleanup: true, .. }`
+    /// (which requires multi-token lookahead across contractions/punctuation) or a `ByteLevel` /
+    /// `ByteFallback` stage combined with steps that incremental byte streaming would bypass.
     pub fn stream_route(&self) -> Result<DecoderRoute> {
         let mut steps = Vec::new();
         flatten_steps(self, &mut steps);
@@ -135,6 +154,16 @@ impl Decoder {
             .iter()
             .position(|step| matches!(step, Self::ByteLevel | Self::ByteFallback))
         else {
+            if steps
+                .iter()
+                .any(|step| matches!(step, Self::WordPiece { cleanup: true, .. }))
+            {
+                return Err(Error::Unsupported(
+                    "unstreamable decoder pipeline: WordPiece cleanup=true requires multi-token \
+                     punctuation/contraction lookahead"
+                        .to_owned(),
+                ));
+            }
             return Ok(DecoderRoute::Text);
         };
 
@@ -206,6 +235,7 @@ impl Decoder {
                 replacement,
                 prepend_scheme,
             } => Ok(decode_metaspace(pieces, *replacement, *prepend_scheme)),
+            Self::WordPiece { prefix, cleanup } => Ok(decode_word_piece(pieces, prefix, *cleanup)),
             Self::Sequence(steps) => {
                 let mut current = pieces;
                 for step in steps {
@@ -395,6 +425,47 @@ fn decode_metaspace(
         out.push(decoded);
     }
     out
+}
+
+fn decode_word_piece(pieces: Vec<String>, prefix: &str, cleanup: bool) -> Vec<String> {
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(pieces.len());
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        if idx == 0 {
+            out.push(piece);
+        } else if !prefix.is_empty() {
+            if let Some(stripped) = piece.strip_prefix(prefix) {
+                out.push(stripped.to_owned());
+            } else {
+                out.push(format!(" {piece}"));
+            }
+        } else {
+            out.push(format!(" {piece}"));
+        }
+    }
+
+    if cleanup {
+        let joined = clean_up_word_piece_spaces(&out.concat());
+        vec![joined]
+    } else {
+        out
+    }
+}
+
+fn clean_up_word_piece_spaces(text: &str) -> String {
+    text.replace(" .", ".")
+        .replace(" ?", "?")
+        .replace(" !", "!")
+        .replace(" ,", ",")
+        .replace(" ' ", "'")
+        .replace(" n't", "n't")
+        .replace(" 'm", "'m")
+        .replace(" 's", "'s")
+        .replace(" 've", "'ve")
+        .replace(" 're", "'re")
 }
 
 #[cfg(test)]
@@ -719,5 +790,38 @@ mod tests {
                 "case {idx} should return Error::Unsupported, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn wordpiece_decoder_strips_prefix_inserts_spaces_and_applies_optional_cleanup() {
+        let pieces = vec![
+            "un".to_owned(),
+            "##aff".to_owned(),
+            "##able".to_owned(),
+            "don".to_owned(),
+            "'".to_owned(),
+            "t".to_owned(),
+            "!".to_owned(),
+        ];
+
+        let raw = Decoder::word_piece("##", false)
+            .decode_pieces(pieces.clone())
+            .unwrap()
+            .concat();
+        assert_eq!(raw, "unaffable don ' t !");
+        assert_eq!(
+            Decoder::word_piece("##", false).stream_route().unwrap(),
+            DecoderRoute::Text
+        );
+
+        let cleaned = Decoder::word_piece("##", true)
+            .decode_pieces(pieces)
+            .unwrap()
+            .concat();
+        assert_eq!(cleaned, "unaffable don't!");
+        assert!(matches!(
+            Decoder::word_piece("##", true).stream_route(),
+            Err(Error::Unsupported(_))
+        ));
     }
 }

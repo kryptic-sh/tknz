@@ -47,8 +47,10 @@ mod pre_tokenizer;
 mod special;
 mod stream;
 mod tokenizer;
+mod unicode;
 mod unigram;
 mod vocab;
+mod wordpiece;
 
 use std::fmt;
 
@@ -84,6 +86,10 @@ pub use unigram::UnigramConfig;
 pub use unigram::UnigramModel;
 pub use vocab::Vocab;
 pub use vocab::VocabBuilder;
+pub use wordpiece::DEFAULT_CONTINUING_SUBWORD_PREFIX;
+pub use wordpiece::DEFAULT_MAX_INPUT_CHARS_PER_WORD;
+pub use wordpiece::WordPieceConfig;
+pub use wordpiece::WordPieceModel;
 
 /// A vocabulary token identifier.
 ///

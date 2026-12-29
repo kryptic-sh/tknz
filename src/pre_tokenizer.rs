@@ -10,6 +10,7 @@ use crate::byte_level;
 use crate::pre_patterns::GGUF_PRE_SPECS;
 use crate::pre_patterns::GPT2_PRE_RE;
 use crate::pre_patterns::GgufPreSplit;
+use crate::unicode::is_bert_punctuation;
 
 /// Default SentencePiece metaspace replacement character (`▁`, U+2581).
 pub const DEFAULT_METASPACE_REPLACEMENT: char = '▁';
@@ -85,6 +86,8 @@ pub enum PreTokenizer {
         /// numeric runs stay grouped together.
         individual_digits: bool,
     },
+    /// BERT pre-tokenizer splitting on whitespace and isolating punctuation characters.
+    Bert,
     /// Runs a sequence of pre-tokenizers in order, feeding each stage's pieces into the next.
     Sequence(Vec<Self>),
 }
@@ -136,6 +139,12 @@ impl PreTokenizer {
     #[must_use]
     pub const fn digits(individual_digits: bool) -> Self {
         Self::Digits { individual_digits }
+    }
+
+    /// Creates a [`Self::Bert`] pre-tokenizer.
+    #[must_use]
+    pub const fn bert() -> Self {
+        Self::Bert
     }
 
     /// Creates a [`Self::Sequence`] pre-tokenizer.
@@ -317,6 +326,16 @@ impl PreTokenizer {
                 }
                 Ok(out)
             }
+            Self::Bert => {
+                let mut out = Vec::with_capacity(pieces.len());
+                for piece in &pieces {
+                    if piece.is_empty() {
+                        continue;
+                    }
+                    split_bert_into(piece, &mut out);
+                }
+                Ok(out)
+            }
             Self::Sequence(steps) => {
                 let mut current = pieces;
                 for step in steps {
@@ -475,6 +494,25 @@ fn split_digits_into(text: &str, individual_digits: bool, out: &mut Vec<String>)
 
     if cursor < text.len() {
         out.push(text[cursor..].to_string());
+    }
+}
+
+fn split_bert_into(text: &str, out: &mut Vec<String>) {
+    for chunk in text.split_whitespace() {
+        let mut start = 0usize;
+        for (idx, ch) in chunk.char_indices() {
+            if is_bert_punctuation(ch) {
+                if idx > start {
+                    out.push(chunk[start..idx].to_owned());
+                }
+                let end = idx + ch.len_utf8();
+                out.push(chunk[idx..end].to_owned());
+                start = end;
+            }
+        }
+        if start < chunk.len() {
+            out.push(chunk[start..].to_owned());
+        }
     }
 }
 
@@ -780,5 +818,17 @@ mod tests {
         // Unknown pre-tokenizer returns Unsupported.
         let err = PreTokenizer::from_gguf_pre("nonexistent-pre-type").unwrap_err();
         assert!(matches!(err, Error::Unsupported(_)));
+    }
+
+    #[test]
+    fn bert_pre_tokenizer_splits_whitespace_and_isolates_punctuation() {
+        let pre = PreTokenizer::bert();
+        assert_eq!(pre.pre_tokenize("   \t\n  ").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            pre.pre_tokenize("Hello, y'all! 3..3 — ok?").unwrap(),
+            vec![
+                "Hello", ",", "y", "'", "all", "!", "3", ".", ".", "3", "—", "ok", "?"
+            ]
+        );
     }
 }

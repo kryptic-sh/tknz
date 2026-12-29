@@ -779,4 +779,31 @@ mod tests {
             spm_dec.decode(&spm_vocab, &spm_ids, true).unwrap()
         );
     }
+
+    #[test]
+    fn wordpiece_text_route_streaming_strips_prefix_and_rejects_cleanup() {
+        let mut vb = Vocab::builder();
+        let cls = vb.add_token("[CLS]", TokenKind::Control, None).unwrap();
+        let un = vb.add_token("un", TokenKind::Normal, None).unwrap();
+        let aff = vb.add_token("##aff", TokenKind::Normal, None).unwrap();
+        let able = vb.add_token("##able", TokenKind::Normal, None).unwrap();
+        let word = vb.add_token("word", TokenKind::Normal, None).unwrap();
+        let vocab = vb.build().unwrap();
+
+        let decoder = Decoder::word_piece("##", false);
+        let ids = [cls, un, aff, able, word];
+        let got = stream_all(&vocab, &decoder, &ids, StreamConfig::default(), true).concat();
+        let want = decoder.decode(&vocab, &ids, true).unwrap();
+        assert_eq!(got, "unaffable word");
+        assert_eq!(got, want);
+
+        assert!(matches!(
+            StreamDecoder::new(
+                &vocab,
+                &Decoder::word_piece("##", true),
+                StreamConfig::default()
+            ),
+            Err(Error::Unsupported(_))
+        ));
+    }
 }

@@ -15,6 +15,8 @@ use crate::Tokenizer;
 use crate::UnigramConfig;
 use crate::UnigramModel;
 use crate::Vocab;
+use crate::WordPieceConfig;
+use crate::WordPieceModel;
 use crate::pre_patterns::gguf_pre_ignore_merges;
 
 /// Number of vocabulary IDs sampled by [`check_sidecar_vocab`].
@@ -26,7 +28,7 @@ const SIDECAR_CHECK_SAMPLES: usize = 64;
 /// their GGUF reader and hand them over directly.
 #[derive(Debug, Clone, Default)]
 pub struct GgufTokenizerMeta {
-    /// `tokenizer.ggml.model` (`"gpt2"`, `"llama"`, `"gemma4"`, `"t5"`, `"rwkv"`).
+    /// `tokenizer.ggml.model` (`"gpt2"`, `"llama"`, `"gemma4"`, `"t5"`, `"bert"`, `"rwkv"`).
     pub model: String,
     /// `tokenizer.ggml.pre` (for example `"qwen2"`, `"llama3"`, `"tekken"`, `"deepseek-v3"`).
     pub pre: Option<String>,
@@ -49,16 +51,26 @@ pub struct GgufTokenizerMeta {
     pub pad_token_id: Option<u32>,
     /// `tokenizer.ggml.eot_token_id`.
     pub eot_token_id: Option<u32>,
+    /// `tokenizer.ggml.seperator_token_id` (BERT `[SEP]` token ID).
+    pub sep_token_id: Option<u32>,
+    /// `tokenizer.ggml.cls_token_id` (BERT `[CLS]` token ID).
+    pub cls_token_id: Option<u32>,
     /// `tokenizer.ggml.add_bos_token`.
     pub add_bos_token: Option<bool>,
     /// `tokenizer.ggml.add_eos_token`.
     pub add_eos_token: Option<bool>,
+    /// `tokenizer.ggml.add_sep_token`.
+    pub add_sep_token: Option<bool>,
     /// `tokenizer.ggml.add_space_prefix`.
     pub add_space_prefix: Option<bool>,
     /// `tokenizer.ggml.remove_extra_whitespaces`.
     pub remove_extra_whitespaces: Option<bool>,
     /// `tokenizer.ggml.ignore_merges` (overrides the per-`pre` default when set).
     pub ignore_merges: Option<bool>,
+    /// `tokenizer.ggml.normalizer.lowercase` (overrides the per-model default when set).
+    pub normalizer_lowercase: Option<bool>,
+    /// `tokenizer.ggml.normalizer.strip_accents` (overrides the per-model default when set).
+    pub normalizer_strip_accents: Option<bool>,
     /// `tokenizer.ggml.precompiled_charsmap`.
     pub precompiled_charsmap: Option<Vec<u8>>,
     /// `tokenizer.ggml.metaspace.prepend_scheme` (`"always"`, `"first"`, or `"never"`).
@@ -130,6 +142,8 @@ impl Tokenizer {
     ///   override.
     /// - `"t5"`: SentencePiece Unigram with NFKC normalization, metaspace, and `<0xXX>` byte
     ///   fallback.
+    /// - `"bert"`: WordPiece (`WPM`) with BERT normalization and pre-tokenization (`[CLS]`/`[SEP]`
+    ///   boundaries, `▁` metaspace or `##` continuing-subword vocabs).
     ///
     /// # Errors
     ///
@@ -144,6 +158,7 @@ impl Tokenizer {
             "gpt2" => build_gguf_gpt2(meta),
             "llama" | "gemma4" => build_gguf_spm_bpe(meta),
             "t5" => build_gguf_t5(meta),
+            "bert" => build_gguf_bert(meta),
             other => Err(Error::Unsupported(format!(
                 "unsupported GGUF tokenizer model {other:?}"
             ))),
@@ -432,6 +447,81 @@ fn build_gguf_t5(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         .eot_id(meta.eot_token_id.map(TokenId::new))
         .add_bos(meta.add_bos_token.unwrap_or(false))
         .add_eos(meta.add_eos_token.unwrap_or(true))
+        .build()
+}
+
+fn vocab_has_normal_prefix(vocab: &Vocab, prefix: &str) -> bool {
+    for raw_id in 0..vocab.len() {
+        let id = TokenId::new(u32::try_from(raw_id).expect("vocab length is bounded by u32::MAX"));
+        if vocab.kind(id) != Some(TokenKind::Normal) {
+            continue;
+        }
+        if let Some(piece) = vocab.piece(id) {
+            if piece.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_gguf_bert(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
+    let vocab = build_gguf_vocab(meta)?;
+    let unk_id = meta
+        .unk_token_id
+        .map(TokenId::new)
+        .or_else(|| vocab.id("[UNK]"));
+    let bos_id = meta
+        .bos_token_id
+        .or(meta.cls_token_id)
+        .map(TokenId::new)
+        .or_else(|| vocab.id("[CLS]"));
+    let eos_id = meta
+        .eos_token_id
+        .or(meta.sep_token_id)
+        .map(TokenId::new)
+        .or_else(|| vocab.id("[SEP]"));
+    let pad_id = meta
+        .pad_token_id
+        .map(TokenId::new)
+        .or_else(|| vocab.id("[PAD]"));
+
+    let uses_hash_prefix =
+        !vocab_has_normal_prefix(&vocab, "▁") && vocab_has_normal_prefix(&vocab, "##");
+    let (initial_prefix, continuing_prefix, decoder) = if uses_hash_prefix {
+        ("", "##", Decoder::word_piece("##", false))
+    } else {
+        ("▁", "", Decoder::default_metaspace(PrependScheme::Always))
+    };
+
+    let cfg = WordPieceConfig::new()
+        .with_unk_token(unk_id)
+        .with_initial_prefix(initial_prefix)
+        .with_continuing_subword_prefix(continuing_prefix)
+        .with_max_input_chars_per_word(usize::MAX);
+    let model = WordPieceModel::new(vocab, cfg)?;
+
+    let lowercase = meta.normalizer_lowercase.unwrap_or(true);
+    let strip_accents = meta.normalizer_strip_accents.or(Some(lowercase));
+    let normalizer = Normalizer::bert(true, true, strip_accents, lowercase);
+
+    let add_bos = meta.add_bos_token.unwrap_or_else(|| bos_id.is_some());
+    let add_eos = meta
+        .add_sep_token
+        .or(meta.add_eos_token)
+        .unwrap_or_else(|| eos_id.is_some());
+
+    Tokenizer::builder(model)
+        .normalizer(normalizer)
+        .pre_tokenizer(Some(PreTokenizer::bert()))
+        .decoder(decoder)
+        .bos_id(bos_id)
+        .eos_id(eos_id)
+        .unk_id(unk_id)
+        .pad_id(pad_id)
+        .eot_id(meta.eot_token_id.map(TokenId::new))
+        .add_bos(add_bos)
+        .add_eos(add_eos)
         .build()
 }
 
@@ -733,5 +823,81 @@ mod tests {
         assert!(checked2 > 0);
         assert_eq!(bad2.len(), 1);
         assert_eq!(bad2[0].id, TokenId::new(0));
+    }
+
+    #[test]
+    fn gguf_bert_wpm_loader_encodes_with_cls_sep_accents_cjk_and_unk() {
+        let tokens = vec![
+            "[PAD]".to_owned(),
+            "[UNK]".to_owned(),
+            "[CLS]".to_owned(),
+            "[SEP]".to_owned(),
+            "▁ap".to_owned(),
+            "fe".to_owned(),
+            "l".to_owned(),
+            "▁!".to_owned(),
+            "▁我".to_owned(),
+        ];
+        let types = vec![3, 2, 3, 3, 1, 1, 1, 1, 1];
+        let meta = GgufTokenizerMeta {
+            model: "bert".to_owned(),
+            tokens,
+            token_types: Some(types),
+            pad_token_id: Some(0),
+            unk_token_id: Some(1),
+            cls_token_id: Some(2),
+            sep_token_id: Some(3),
+            ..Default::default()
+        };
+
+        let tok = Tokenizer::from_gguf(&meta).unwrap();
+        assert!(tok.add_bos());
+        assert!(tok.add_eos());
+        assert_eq!(tok.bos_id(), Some(TokenId::new(2)));
+        assert_eq!(tok.eos_id(), Some(TokenId::new(3)));
+
+        let ids = tok.encode("Äpfel! 我 zzz", true).unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                TokenId::new(2), // [CLS]
+                TokenId::new(4), // ▁ap
+                TokenId::new(5), // fe
+                TokenId::new(6), // l
+                TokenId::new(7), // ▁!
+                TokenId::new(8), // ▁我
+                TokenId::new(1), // [UNK]
+                TokenId::new(3), // [SEP]
+            ]
+        );
+        assert_eq!(tok.decode(&ids, true).unwrap(), "apfel ! 我");
+    }
+
+    #[test]
+    fn gguf_bert_supports_hash_prefix_vocabs_and_cased_override() {
+        let tokens = vec![
+            "[UNK]".to_owned(),
+            "[CLS]".to_owned(),
+            "[SEP]".to_owned(),
+            "Ap".to_owned(),
+            "##fel".to_owned(),
+        ];
+        let types = vec![2, 3, 3, 1, 1];
+        let meta = GgufTokenizerMeta {
+            model: "bert".to_owned(),
+            tokens,
+            token_types: Some(types),
+            unk_token_id: Some(0),
+            cls_token_id: Some(1),
+            sep_token_id: Some(2),
+            normalizer_lowercase: Some(false),
+            normalizer_strip_accents: Some(true),
+            ..Default::default()
+        };
+
+        let tok = Tokenizer::from_gguf(&meta).unwrap();
+        let ids = tok.encode("Äpfel", false).unwrap();
+        assert_eq!(ids, vec![TokenId::new(3), TokenId::new(4)]);
+        assert_eq!(tok.decode(&ids, true).unwrap(), "Apfel");
     }
 }

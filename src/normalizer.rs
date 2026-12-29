@@ -4,11 +4,14 @@ use std::borrow::Cow;
 
 use fancy_regex::Regex;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::is_nfc;
 use unicode_normalization::is_nfkc;
 
 use crate::Error;
 use crate::Result;
+use crate::unicode::is_bert_control;
+use crate::unicode::is_chinese_char;
 
 /// Pattern matched by [`Normalizer::Replace`].
 #[derive(Debug, Clone)]
@@ -83,6 +86,18 @@ pub enum Normalizer {
     Nfc,
     /// Applies Unicode Normalization Form KC (compatibility composition).
     Nfkc,
+    /// Applies BERT text normalization: optional control removal/whitespace folding, CJK spacing,
+    /// NFD accent stripping, and lowercasing.
+    Bert {
+        /// Remove control characters (except `\t`, `\n`, `\r`) and map whitespace to `' '`.
+        clean_text: bool,
+        /// Surround CJK ideographs with ASCII spaces.
+        handle_chinese_chars: bool,
+        /// Strip accent/combining marks after NFD decomposition (`None` follows `lowercase`).
+        strip_accents: Option<bool>,
+        /// Convert characters to lowercase.
+        lowercase: bool,
+    },
     /// Applies a sequence of normalizers in order.
     Sequence(Vec<Self>),
 }
@@ -129,6 +144,22 @@ impl Normalizer {
         Self::Sequence(steps)
     }
 
+    /// Creates a [`Self::Bert`] normalizer.
+    #[must_use]
+    pub const fn bert(
+        clean_text: bool,
+        handle_chinese_chars: bool,
+        strip_accents: Option<bool>,
+        lowercase: bool,
+    ) -> Self {
+        Self::Bert {
+            clean_text,
+            handle_chinese_chars,
+            strip_accents,
+            lowercase,
+        }
+    }
+
     /// Normalizes `text`, borrowing the input when no transformation modifies it.
     ///
     /// # Errors
@@ -172,6 +203,18 @@ impl Normalizer {
                     Ok(Cow::Owned(text.nfkc().collect()))
                 }
             }
+            Self::Bert {
+                clean_text,
+                handle_chinese_chars,
+                strip_accents,
+                lowercase,
+            } => Ok(normalize_bert(
+                text,
+                *clean_text,
+                *handle_chinese_chars,
+                *strip_accents,
+                *lowercase,
+            )),
             Self::Sequence(steps) => {
                 let mut current = Cow::Borrowed(text);
                 for step in steps {
@@ -212,6 +255,71 @@ fn replace_regex<'a>(regex: &Regex, text: &'a str, content: &str) -> Result<Cow<
         }
         None => Ok(Cow::Borrowed(text)),
     }
+}
+
+fn normalize_bert(
+    text: &str,
+    clean_text: bool,
+    handle_chinese_chars: bool,
+    strip_accents: Option<bool>,
+    lowercase: bool,
+) -> Cow<'_, str> {
+    let do_strip_accents = strip_accents.unwrap_or(lowercase);
+    if !clean_text && !handle_chinese_chars && !do_strip_accents && !lowercase {
+        return Cow::Borrowed(text);
+    }
+
+    let stage1: Cow<'_, str> = if clean_text || handle_chinese_chars {
+        let mut buf = String::with_capacity(text.len());
+        for ch in text.chars() {
+            let emitted = if clean_text {
+                if ch == '\0' || ch == '\u{FFFD}' || is_bert_control(ch) {
+                    continue;
+                }
+                if ch.is_whitespace() { ' ' } else { ch }
+            } else {
+                ch
+            };
+
+            if handle_chinese_chars && is_chinese_char(emitted) {
+                buf.push(' ');
+                buf.push(emitted);
+                buf.push(' ');
+            } else {
+                buf.push(emitted);
+            }
+        }
+        if !do_strip_accents && !lowercase {
+            return Cow::Owned(buf);
+        }
+        Cow::Owned(buf)
+    } else {
+        Cow::Borrowed(text)
+    };
+
+    let mut out = String::with_capacity(stage1.len());
+    if do_strip_accents {
+        for ch in stage1.nfd() {
+            if is_combining_mark(ch) {
+                continue;
+            }
+            if lowercase {
+                for lower in ch.to_lowercase() {
+                    out.push(lower);
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+    } else {
+        for ch in stage1.chars() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -316,5 +424,29 @@ mod tests {
         let out = norm.normalize("  \u{FB01}le\t\nname  ").unwrap();
         assert_eq!(out, "▁file▁name");
         assert_eq!(norm.normalize("   ").unwrap(), "");
+    }
+
+    #[test]
+    fn bert_normalizer_cleans_spaces_cjk_strips_accents_and_lowercases() {
+        let norm = Normalizer::bert(true, true, None, true);
+        // Strips U+FFFD and control chars, normalizes whitespace, pads CJK, strips accents,
+        // and lowercases.
+        let out = norm
+            .normalize("Äpfel\u{200B}\tCửa Việt\u{FFFD} 我想")
+            .unwrap();
+        assert_eq!(out, "apfel cua viet  我  想 ");
+
+        // When strip_accents is None and lowercase is false, accents are preserved.
+        let cased = Normalizer::bert(true, true, None, false);
+        assert_eq!(cased.normalize("Äpfel").unwrap(), "Äpfel");
+
+        // Explicit strip_accents = Some(true) strips accents even when lowercase = false.
+        let cased_stripped = Normalizer::bert(true, true, Some(true), false);
+        assert_eq!(cased_stripped.normalize("Äpfel").unwrap(), "Apfel");
+
+        // All-disabled BertNormalizer borrows input unchanged.
+        let noop = Normalizer::bert(false, false, Some(false), false);
+        let unchanged = noop.normalize("Äpfel").unwrap();
+        assert!(matches!(unchanged, Cow::Borrowed(_)));
     }
 }

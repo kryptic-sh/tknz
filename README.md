@@ -80,15 +80,15 @@ assert_eq!(tok.decode(&ids, true)?, "hi");
 
 ## Supported formats and pipelines
 
-| Component           | Supported variants                                                                                                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GGUF models**     | `gpt2` (major `tokenizer.ggml.pre` families including GPT-2, Llama-3/4, Qwen2/3.5/4, DeepSeek-LLM/Coder/V3, Tekken, Kimi-K2, Command-R, Falcon, StarCoder, Refact), `llama`, `gemma4`, `t5` |
-| **HF JSON models**  | `BPE` (explicit merges, `ignore_merges`, `byte_fallback`, `unk_token`, `fuse_unk`), `Unigram` (Viterbi over byte-prefix trie)                                                               |
-| **Normalizers**     | `Identity`, `Replace` (literal & regex), `Prepend`, `Strip`, `Nfc`, `Nfkc`, `Sequence`                                                                                                      |
-| **Pre-tokenizers**  | `Split` (`Isolated`, `Removed`, `MergedWithPrevious`, `MergedWithNext`, `Contiguous`, `invert`), `ByteLevel`, `Metaspace` (`Always`, `First`, `Never`), `Digits`, `Sequence`                |
-| **Decoders**        | `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`, `Fuse`, `Strip`, `Metaspace`, `Sequence`                                                                                                 |
-| **Post-processors** | `TemplateProcessing`, `ByteLevel`, `Sequence`                                                                                                                                               |
-| **Streaming**       | `DecoderRoute::ByteLevel`, `DecoderRoute::ByteFallback`, `DecoderRoute::Text`                                                                                                               |
+| Component           | Supported variants                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GGUF models**     | `gpt2` (major `tokenizer.ggml.pre` families including GPT-2, Llama-3/4, Qwen2/3.5/4, DeepSeek-LLM/Coder/V3, Tekken, Kimi-K2, Command-R, Falcon, StarCoder, Refact), `llama`, `gemma4`, `t5`, `bert`  |
+| **HF JSON models**  | `BPE` (explicit merges, `ignore_merges`, `byte_fallback`, `unk_token`, `fuse_unk`), `Unigram` (Viterbi over byte-prefix trie), `WordPiece` (`continuing_subword_prefix`, `max_input_chars_per_word`) |
+| **Normalizers**     | `Identity`, `Replace` (literal & regex), `Prepend`, `Strip`, `Nfc`, `Nfkc`, `BertNormalizer`, `Sequence`                                                                                             |
+| **Pre-tokenizers**  | `Split` (`Isolated`, `Removed`, `MergedWithPrevious`, `MergedWithNext`, `Contiguous`, `invert`), `ByteLevel`, `Metaspace` (`Always`, `First`, `Never`), `Digits`, `BertPreTokenizer`, `Sequence`     |
+| **Decoders**        | `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`, `Fuse`, `Strip`, `Metaspace`, `WordPiece`, `Sequence`                                                                                             |
+| **Post-processors** | `TemplateProcessing`, `BertProcessing`, `ByteLevel`, `Sequence`                                                                                                                                      |
+| **Streaming**       | `DecoderRoute::ByteLevel`, `DecoderRoute::ByteFallback`, `DecoderRoute::Text`                                                                                                                        |
 
 ## Development and parity testing
 

@@ -1,4 +1,4 @@
-//! Unified tokenization model interface over BPE and Unigram encoders.
+//! Unified tokenization model interface over BPE, Unigram, and WordPiece encoders.
 
 use std::fmt::Write as _;
 
@@ -7,6 +7,7 @@ use crate::Result;
 use crate::TokenId;
 use crate::UnigramModel;
 use crate::Vocab;
+use crate::WordPieceModel;
 
 /// Tokenization model converting pre-tokenized text pieces into [`TokenId`] sequences.
 #[derive(Debug, Clone)]
@@ -15,6 +16,8 @@ pub enum Model {
     Bpe(BpeModel),
     /// Unigram language model using exact Viterbi segmentation (T5, XLNet, SentencePiece Unigram).
     Unigram(UnigramModel),
+    /// WordPiece greedy longest-match-first model (BERT, BGE, Nomic-BERT).
+    WordPiece(WordPieceModel),
 }
 
 impl Model {
@@ -27,6 +30,7 @@ impl Model {
         match self {
             Self::Bpe(bpe) => bpe.encode_piece(piece, out),
             Self::Unigram(unigram) => unigram.encode_piece(piece, out),
+            Self::WordPiece(wordpiece) => wordpiece.encode_piece(piece, out),
         }
     }
 
@@ -36,6 +40,7 @@ impl Model {
         match self {
             Self::Bpe(bpe) => bpe.vocab(),
             Self::Unigram(unigram) => unigram.vocab(),
+            Self::WordPiece(wordpiece) => wordpiece.vocab(),
         }
     }
 
@@ -43,6 +48,7 @@ impl Model {
         match self {
             Self::Bpe(bpe) => bpe.vocab_mut(),
             Self::Unigram(unigram) => unigram.vocab_mut(),
+            Self::WordPiece(wordpiece) => wordpiece.vocab_mut(),
         }
     }
 }
@@ -56,6 +62,12 @@ impl From<BpeModel> for Model {
 impl From<UnigramModel> for Model {
     fn from(model: UnigramModel) -> Self {
         Self::Unigram(model)
+    }
+}
+
+impl From<WordPieceModel> for Model {
+    fn from(model: WordPieceModel) -> Self {
+        Self::WordPiece(model)
     }
 }
 
@@ -78,9 +90,10 @@ mod tests {
     use crate::BpeConfig;
     use crate::TokenKind;
     use crate::UnigramConfig;
+    use crate::WordPieceConfig;
 
     #[test]
-    fn model_enum_dispatches_bpe_and_unigram_encoding_and_exposes_vocab() {
+    fn model_enum_dispatches_bpe_unigram_and_wordpiece_encoding_and_exposes_vocab() {
         let mut bpe_builder = Vocab::builder();
         let a = bpe_builder.add_token("a", TokenKind::Normal, None).unwrap();
         let b = bpe_builder.add_token("b", TokenKind::Normal, None).unwrap();
@@ -123,5 +136,26 @@ mod tests {
         model.encode_piece("ab", &mut out).unwrap();
         assert_eq!(out, vec![uab]);
         assert_ne!(ua, ub);
+
+        let mut wp_builder = Vocab::builder();
+        let wp_unk = wp_builder
+            .add_token("[UNK]", TokenKind::Unknown, None)
+            .unwrap();
+        let wp_a = wp_builder.add_token("a", TokenKind::Normal, None).unwrap();
+        let wp_sub = wp_builder
+            .add_token("##b", TokenKind::Normal, None)
+            .unwrap();
+        let wp_vocab = wp_builder.build().unwrap();
+        let wp = WordPieceModel::new(
+            wp_vocab,
+            WordPieceConfig::new().with_unk_token(Some(wp_unk)),
+        )
+        .unwrap();
+
+        let model = Model::from(wp);
+        assert_eq!(model.vocab().len(), 3);
+        out.clear();
+        model.encode_piece("ab", &mut out).unwrap();
+        assert_eq!(out, vec![wp_a, wp_sub]);
     }
 }

@@ -10,7 +10,6 @@ use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 
-use toks::Error;
 use toks::GgufTokenizerMeta;
 use toks::StreamConfig;
 use toks::TokenId;
@@ -225,6 +224,14 @@ fn read_gguf_meta(path: &Path) -> GgufTokenizerMeta {
                 assert_eq!(ty, GGUF_TYPE_UINT32);
                 meta.eot_token_id = Some(read_u32(&mut r));
             }
+            "tokenizer.ggml.seperator_token_id" => {
+                assert_eq!(ty, GGUF_TYPE_UINT32);
+                meta.sep_token_id = Some(read_u32(&mut r));
+            }
+            "tokenizer.ggml.cls_token_id" => {
+                assert_eq!(ty, GGUF_TYPE_UINT32);
+                meta.cls_token_id = Some(read_u32(&mut r));
+            }
             "tokenizer.ggml.add_bos_token" => {
                 assert_eq!(ty, GGUF_TYPE_BOOL);
                 meta.add_bos_token = Some(read_u8(&mut r) != 0);
@@ -232,6 +239,18 @@ fn read_gguf_meta(path: &Path) -> GgufTokenizerMeta {
             "tokenizer.ggml.add_eos_token" => {
                 assert_eq!(ty, GGUF_TYPE_BOOL);
                 meta.add_eos_token = Some(read_u8(&mut r) != 0);
+            }
+            "tokenizer.ggml.add_sep_token" => {
+                assert_eq!(ty, GGUF_TYPE_BOOL);
+                meta.add_sep_token = Some(read_u8(&mut r) != 0);
+            }
+            "tokenizer.ggml.normalizer.lowercase" => {
+                assert_eq!(ty, GGUF_TYPE_BOOL);
+                meta.normalizer_lowercase = Some(read_u8(&mut r) != 0);
+            }
+            "tokenizer.ggml.normalizer.strip_accents" => {
+                assert_eq!(ty, GGUF_TYPE_BOOL);
+                meta.normalizer_strip_accents = Some(read_u8(&mut r) != 0);
             }
             "tokenizer.ggml.add_space_prefix" => {
                 assert_eq!(ty, GGUF_TYPE_BOOL);
@@ -368,15 +387,6 @@ fn llama_cpp_gguf_vocab_fixtures_match_toks_encode_and_decode() {
     for gguf_path in &gguf_files {
         let name = gguf_path.file_name().unwrap().to_string_lossy();
         let meta = read_gguf_meta(gguf_path);
-        if meta.model == "bert" {
-            let err = Tokenizer::from_gguf(&meta).unwrap_err();
-            assert!(
-                matches!(err, Error::Unsupported(_)),
-                "{name}: expected Unsupported for bert, got {err:?}"
-            );
-            eprintln!("{name}: unsupported (bert/WordPiece) as expected");
-            continue;
-        }
 
         let tok = match Tokenizer::from_gguf(&meta) {
             Ok(t) => t,
@@ -427,7 +437,9 @@ fn llama_cpp_gguf_vocab_fixtures_match_toks_encode_and_decode() {
                 }
             } else {
                 let batch = tok.decode(&actual, true).expect("batch decode");
-                if batch != *input {
+                // WordPiece (`bert`) lowercases, strips accents, normalizes whitespace, and maps
+                // OOV words to `[UNK]`, so raw input roundtrip equality does not apply.
+                if meta.model != "bert" && batch != *input {
                     case_failed = true;
                     if case_failures < 5 {
                         failures.push(format!(
