@@ -7,7 +7,3 @@ deletes its file and its line.
 ## Waiting on the owner
 
 ## Next
-
-## Area
-
-Replace this heading with one per area of the project.

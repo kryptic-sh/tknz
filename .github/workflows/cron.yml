@@ -1,0 +1,43 @@
+name: Cron
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kryptic-sh/actions/cargo-deny@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
+
+  audit:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The lockfile is not tracked (a library), and cargo-audit reads one.
+      - run: cargo generate-lockfile
+      - uses: kryptic-sh/actions/cargo-audit@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kryptic-sh/actions/miri@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
+        with:
+          # Nightly moves every week, so a cache would never be reused.
+          cache: 'false'
+          tests: |
+            --lib
+            --doc

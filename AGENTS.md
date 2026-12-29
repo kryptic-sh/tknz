@@ -1,7 +1,9 @@
 # Repository instructions
 
-Replace this paragraph with what the project is, what it is for, where its plan
-and open work live, and which topic docs to read before what kind of change.
+toks is a pure-Rust tokenizer for large language models (GGUF-embedded
+vocabularies and HuggingFace `tokenizer.json`); see [README.md](README.md).
+Plans are listed in [docs/plan/README.md](docs/plan/README.md) and open work in
+[docs/backlog/README.md](docs/backlog/README.md).
 
 <!-- org-rules:start -->
 <!-- This block comes from kryptic-sh/template: edit it there, not here. -->
@@ -439,5 +441,36 @@ collaborator:
 
 ## This project
 
-Replace this paragraph with how to build and test the project, what must pass
-before a push, and the rules that hold only here.
+- Pure Rust, `#![forbid(unsafe_code)]`, zero C/C++ build dependencies (no
+  Oniguruma, esaxx-rs, or native toolchains).
+- `src/lib.rs` holds the crate root, re-exports, and core token/vocabulary
+  types; `src/error.rs` holds the typed `Error` and `Result`.
+- `Cargo.toml` excludes `/.github/`, `/docs/`, `/AGENTS.md`, `/.cargo/`, and
+  `/.git-blame-ignore-revs` from the published crate, so code and tests must not
+  read them.
+
+Before a push, run what `.github/workflows/ci.yml` runs (stable toolchain;
+`Cargo.lock` is not tracked, so generate it first):
+
+```bash
+export RUSTFLAGS='-D warnings'
+cargo generate-lockfile
+cargo fmtv --check
+cargo clippy --all-targets --locked --all-features -- -D warnings
+cargo build --locked --all-features
+cargo nextest run --locked --all-features --no-fail-fast
+cargo test --doc --locked --all-features
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --keep-going --all-features
+cargo machete
+cargo deny --all-features check
+cargo audit
+```
+
+CI also runs `cargo test --all-targets --all-features` on the `rust-version` in
+`Cargo.toml`, repeats clippy, the build and the tests on Windows and macOS, and
+on a push to `main` rehearses the publish (dry run). Miri runs weekly
+(`.github/workflows/cron.yml`) on `--lib` and `--doc`.
+
+- A `v*` tag matching the `Cargo.toml` version, with its `CHANGELOG.md` section,
+  publishes to crates.io and creates the GitHub release. Push nothing to `main`
+  between the bump commit and its tag: it cancels that CI run.

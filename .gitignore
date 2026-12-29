@@ -1,3 +1,7 @@
 /target
 **/*.rs.bk
-__pycache__/
+*.pdb
+
+# Library crate: Cargo.lock is not tracked, so CI resolves the newest
+# dependencies a downstream user would get.
+Cargo.lock

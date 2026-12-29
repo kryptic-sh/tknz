@@ -1,62 +1,34 @@
-# template
+# toks
 
-The GitHub template repository for new kryptic-sh projects. It holds the
-organisation-wide repository rules (the marked block in [AGENTS.md](AGENTS.md))
-and the files a new project starts with.
+[![CI](https://github.com/kryptic-sh/toks/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/toks/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Start a project
+A pure-Rust tokenizer for large language models, supporting GGUF-embedded
+vocabularies and HuggingFace `tokenizer.json` files. `#![forbid(unsafe_code)]`,
+zero C dependencies, and linear-time streaming UTF-8 detokenization.
 
-```sh
-gh repo create kryptic-sh/<name> --template kryptic-sh/template --public --clone
-```
+## Goals
 
-Then, in the new repository:
+- **Zero C/C++ build dependencies**: pure Rust end-to-end so downstream runtimes
+  such as [infr](https://github.com/kryptic-sh/infr) avoid Oniguruma, esaxx-rs,
+  and C++ toolchains.
+- **GGUF and HuggingFace parity**: load vocabularies from GGUF
+  `tokenizer.ggml.*` metadata (GPT-2 byte-level BPE, Llama/Gemma SentencePiece)
+  and HuggingFace `tokenizer.json` sidecars with sidecar-vs-GGUF consistency
+  checks.
+- **Linear-time streaming decode**: incremental UTF-8 assembly for byte-level,
+  byte-fallback (`<0xXX>`), and metaspace (`▁`) decoders without re-decoding the
+  full reply.
+- **Constrained decoding ready**: expose raw token byte pieces and special-token
+  metadata for `toktrie` / grammar-constrained generation.
 
-- replace this README;
-- replace the first paragraph and the "This project" section of `AGENTS.md`, and
-  leave the marked block alone;
-- delete `scripts/sync-agents.py` and `scripts/test_sync_agents.py`: the block
-  is edited and synced from the template only;
-- check the year and holder in `LICENSE`;
-- add the first phase file under `docs/plan/` and list it in
-  `docs/plan/README.md`;
-- add the project's build files, CI workflows and `.gitignore` entries.
+See [docs/plan/core-tokenizer.md](docs/plan/core-tokenizer.md) for the
+implementation roadmap.
 
-Settings, secrets and rulesets are not copied. Set settings and secrets on the
-new repository, and apply the rulesets with `scripts/apply-rulesets.sh` from
-[kryptic-sh/.github](https://github.com/kryptic-sh/.github), run in a checkout
-of that repository:
+## Minimum Rust version
 
-```sh
-scripts/apply-rulesets.sh --repo <name>          # dry run
-scripts/apply-rulesets.sh --apply --repo <name>
-```
-
-It needs `jq` and `gh` signed in with admin access to the repository.
-
-## Change the rules
-
-GitHub copies template files once, when a repository is created, and does not
-inherit `AGENTS.md` from the organisation's `.github` repository. So edit the
-block in this repository's `AGENTS.md`, then push it into existing checkouts
-with the sync script (`python` instead of `python3` on Windows):
-
-```sh
-python3 scripts/sync-agents.py --check ../infr ../hrdr   # list what differs
-python3 scripts/sync-agents.py ../infr ../hrdr           # write
-```
-
-Each path is a repository root. The script replaces what is between the markers,
-appends the block to an `AGENTS.md` without them, and creates the file where
-there is none. Text outside the markers is left alone. Review each repository's
-diff and commit it there.
-
-## Test
-
-```sh
-python3 -m unittest discover -s scripts
-```
+1.85, the first release with edition 2024. CI builds and tests it.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

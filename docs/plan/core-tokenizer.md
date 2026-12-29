@@ -1,0 +1,80 @@
+# Core tokenizer plan
+
+Pure-Rust LLM tokenizer crate replacing `tokenizers` (and its C/C++
+dependencies) in `infr` and standalone consumers.
+
+## Goals
+
+- Exact token-ID parity with `llama.cpp` and HuggingFace `tokenizers` across
+  GPT-2 byte-level BPE, Llama/Gemma SentencePiece (BPE and Unigram), and
+  HuggingFace `tokenizer.json` models.
+- Zero C/C++ build dependencies and `#![forbid(unsafe_code)]`.
+- O(1)-memory, linear-time streaming UTF-8 detokenization with explicit marker
+  passthrough.
+- First-class token-byte inspection for `toktrie` and grammar-constrained
+  decoding.
+
+## Slices
+
+### 1. Core vocabulary and special-token matcher
+
+- Vocabulary storage (`id -> piece`, `piece -> id`, `TokenKind`, scores/ranks).
+- Special and user-defined token partitioning before normalization (longest
+  match / Aho-Corasick or trie), supporting `lstrip`, `rstrip`, and `normalized`
+  flags, plus per-model `SpecialStrip` rules (Phi-3, ModernBERT, Jina/Nomic).
+- Explicit ordering: user-defined (`token_type == 4`) matched on raw text and
+  kept during decode; control/unknown (`token_type == 2 | 3`) skipped when
+  `skip_special_tokens = true`.
+
+### 2. Pre-tokenizers and normalizers
+
+- Pure-Rust regex engine (`fancy-regex` or `regex` with pre-compiled tables)
+  covering every `tokenizer.ggml.pre` family used by modern LLMs: GPT-2,
+  Llama-3/GLM-4/DBRX, Llama-4/GPT-4o/MiniMax, Qwen2/Qwen3.5/Qwen4,
+  DeepSeek-LLM/Coder/V3/JoyAI, Tekken/Pixtral, Kimi-K2, Command-R/Tiny-Aya,
+  BailingMoE, MiniCPM, AFMoE, Zonos.
+- Byte-level alphabet mapping (GPT-2 256-byte bijection) and SentencePiece
+  metaspace (`▁`, `PrependScheme`: Always, First, Never) normalizer and
+  pre-tokenizer.
+- Sequence combinators for multi-step pre-tokenizers and normalizers (`Replace`,
+  `Prepend`, `NFC`/`NFKC`, `Strip`).
+
+### 3. BPE, SentencePiece, and Unigram encoders
+
+- Priority-queue / linked-list BPE merge loop supporting `ignore_merges` (whole
+  pre-token vocab fast path) and optional `kimi-k2` empty-merges mode.
+- SentencePiece BPE with score-reconstructed merges (`llama`, `gemma3`) and
+  explicit merges (`gemma4`), including `<0xXX>` byte fallback and Gemma-4
+  `<eos>` control override.
+- Unigram Viterbi encoder (`tokenizer.ggml.model == "unigram"` / HF Unigram) for
+  T5, XLNet, and Unigram-based LLMs.
+
+### 4. Decoders and linear-time streaming UTF-8 decode
+
+- Composable decoder pipeline: `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`
+  (`▁` -> `' '`), `Fuse`, `Strip`, `Metaspace`, `Sequence`.
+- Streamability validator (`decoder_route`) classifying pipelines into
+  `ByteLevel`, `ByteFallback`, or `Text` routes and rejecting unstreamable
+  chains up front.
+- `StreamDecoder` holding bounded state (pending incomplete UTF-8 bytes + left
+  context token) with per-byte vs. per-sequence U+FFFD replacement matching
+  `ByteFallback` and `ByteLevel`, plus marker token passthrough.
+
+### 5. Loaders: GGUF metadata and HuggingFace `tokenizer.json`
+
+- Format-agnostic GGUF metadata builder (accepting borrowed token/merge/score
+  slices so `toks` does not depend on a specific GGUF reader).
+- HuggingFace `tokenizer.json` parser (`serde` / `serde_json`, feature-gated if
+  desired) covering normalizer, pre-tokenizer, model (BPE/Unigram), added
+  tokens, post-processor, and decoder.
+- Sidecar-vs-GGUF sampled consistency checker (detecting stray `tokenizer.json`
+  files in multi-model directories with safe fallback to embedded GGUF vocab).
+
+### 6. `infr` and `toktrie` integration
+
+- Expose raw token byte slices, vocab size, special-token predicates, and
+  BOS/EOS/EOT IDs so `toktrie` / structured-output grammars can build their
+  vocabulary trie directly without round-tripping strings.
+- Cross-check test suite against `llama.cpp` and HuggingFace `tokenizers` golden
+  outputs (encode, decode, streaming decode, edge-case Unicode/emoji, and
+  special tokens).
