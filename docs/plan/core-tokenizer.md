@@ -16,15 +16,19 @@ dependencies) in `infr` and standalone consumers.
 
 ## Slices
 
-### 1. Core vocabulary and special-token matcher
+### 1. Core vocabulary and special-token matcher (implemented)
 
-- Vocabulary storage (`id -> piece`, `piece -> id`, `TokenKind`, scores/ranks).
-- Special and user-defined token partitioning before normalization (longest
-  match / Aho-Corasick or trie), supporting `lstrip`, `rstrip`, and `normalized`
-  flags, plus per-model `SpecialStrip` rules (Phi-3, ModernBERT, Jina/Nomic).
-- Explicit ordering: user-defined (`token_type == 4`) matched on raw text and
-  kept during decode; control/unknown (`token_type == 2 | 3`) skipped when
-  `skip_special_tokens = true`.
+- Vocabulary storage (`Vocab`, `VocabBuilder` in `src/vocab.rs`: `id -> piece`,
+  `piece -> id`, `TokenKind`, optional `f32` scores, and `SpecialToken`
+  metadata).
+- Special and user-defined token partitioning (`SpecialMatcher`, `Segment`,
+  `SpecialStrip` in `src/special.rs`) using a deterministic longest-match byte
+  trie, supporting `lstrip`, `rstrip`, `single_word`, and `normalized` flags,
+  plus per-model `SpecialStrip` policies (Phi-3, ModernBERT, Jina/Nomic).
+- Explicit ordering and decode filtering (`should_skip_on_decode`): user-defined
+  (`token_type == 4`) matched on raw text and kept during decode;
+  control/unknown (`token_type == 2 | 3`) and `special == true` tokens skipped
+  when `skip_special_tokens = true`.
 
 ### 2. Pre-tokenizers and normalizers
 

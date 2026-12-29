@@ -6,11 +6,19 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod special;
+mod vocab;
 
 use std::fmt;
 
 pub use error::Error;
 pub use error::Result;
+pub use special::Segment;
+pub use special::SpecialMatcher;
+pub use special::SpecialStrip;
+pub use special::should_skip_on_decode;
+pub use vocab::Vocab;
+pub use vocab::VocabBuilder;
 
 /// A vocabulary token identifier.
 ///
@@ -113,13 +121,15 @@ pub struct SpecialToken {
     pub lstrip: bool,
     /// Strip whitespace immediately after the match.
     pub rstrip: bool,
+    /// Require the match to sit on word boundaries (not adjacent to word characters).
+    pub single_word: bool,
     /// Match against normalized text rather than raw input.
     pub normalized: bool,
 }
 
 impl SpecialToken {
     /// Creates a special token with default flags (`lstrip = false`, `rstrip = false`,
-    /// `normalized = false`).
+    /// `single_word = false`, `normalized = false`).
     #[must_use]
     pub fn new(id: TokenId, content: impl Into<String>, special: bool) -> Self {
         Self {
@@ -128,8 +138,37 @@ impl SpecialToken {
             special,
             lstrip: false,
             rstrip: false,
+            single_word: false,
             normalized: false,
         }
+    }
+
+    /// Sets [`Self::lstrip`].
+    #[must_use]
+    pub const fn with_lstrip(mut self, lstrip: bool) -> Self {
+        self.lstrip = lstrip;
+        self
+    }
+
+    /// Sets [`Self::rstrip`].
+    #[must_use]
+    pub const fn with_rstrip(mut self, rstrip: bool) -> Self {
+        self.rstrip = rstrip;
+        self
+    }
+
+    /// Sets [`Self::single_word`].
+    #[must_use]
+    pub const fn with_single_word(mut self, single_word: bool) -> Self {
+        self.single_word = single_word;
+        self
+    }
+
+    /// Sets [`Self::normalized`].
+    #[must_use]
+    pub const fn with_normalized(mut self, normalized: bool) -> Self {
+        self.normalized = normalized;
+        self
     }
 }
 
@@ -184,6 +223,7 @@ mod tests {
         assert!(tok.special);
         assert!(!tok.lstrip);
         assert!(!tok.rstrip);
+        assert!(!tok.single_word);
         assert!(!tok.normalized);
     }
 }
