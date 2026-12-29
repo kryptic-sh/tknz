@@ -137,8 +137,9 @@ impl ByteTrie {
             node_idx = self.nodes[node_idx].children[child_pos].1 as usize;
             offset += 1;
 
-            if let Some(spec) = self.nodes[node_idx].terminal
-                && (!spec.single_word || is_single_word_boundary(input, start, offset))
+            if let Some(spec) = self.nodes[node_idx]
+                .terminal
+                .filter(|spec| !spec.single_word || is_single_word_boundary(input, start, offset))
             {
                 best = Some((offset, spec));
             }

@@ -89,17 +89,15 @@ impl Tokenizer {
         }
 
         if add_special_tokens {
-            if self.add_bos
-                && let Some(bos) = self.bos_id
-                && out.first() != Some(&bos)
-            {
-                out.insert(0, bos);
+            if self.add_bos {
+                if let Some(bos) = self.bos_id.filter(|b| out.first() != Some(b)) {
+                    out.insert(0, bos);
+                }
             }
-            if self.add_eos
-                && let Some(eos) = self.eos_id
-                && out.last() != Some(&eos)
-            {
-                out.push(eos);
+            if self.add_eos {
+                if let Some(eos) = self.eos_id.filter(|e| out.last() != Some(e)) {
+                    out.push(eos);
+                }
             }
         }
 

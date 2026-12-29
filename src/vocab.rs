@@ -61,14 +61,14 @@ impl Vocab {
                 kinds.len(),
             )));
         }
-        if let Some(ref scores) = scores
-            && scores.len() != pieces.len()
-        {
-            return Err(Error::InvalidFormat(format!(
-                "vocab pieces length ({}) does not match scores length ({})",
-                pieces.len(),
-                scores.len(),
-            )));
+        if let Some(ref scores) = scores {
+            if scores.len() != pieces.len() {
+                return Err(Error::InvalidFormat(format!(
+                    "vocab pieces length ({}) does not match scores length ({})",
+                    pieces.len(),
+                    scores.len(),
+                )));
+            }
         }
 
         let mut builder = VocabBuilder::with_capacity(pieces.len());
@@ -207,9 +207,7 @@ impl Vocab {
             .unwrap_or_else(|pos| pos);
         self.specials.insert(insert_pos, token);
         for spec_entry in &mut self.entries {
-            if let Some(existing_idx) = spec_entry.special_index
-                && existing_idx >= insert_pos
-            {
+            if let Some(existing_idx) = spec_entry.special_index.filter(|&i| i >= insert_pos) {
                 spec_entry.special_index = Some(existing_idx + 1);
             }
         }

@@ -96,10 +96,10 @@ impl UnigramModel {
     /// Returns [`Error::InvalidFormat`] if any [`TokenKind::Normal`] piece is missing a score or
     /// has a non-finite score.
     pub fn new(vocab: Vocab, config: UnigramConfig) -> Result<Self> {
-        if let Some(unk_id) = config.unk_token
-            && vocab.piece(unk_id).is_none()
-        {
-            return Err(Error::UnknownTokenId(unk_id.as_u32()));
+        if let Some(unk_id) = config.unk_token {
+            if vocab.piece(unk_id).is_none() {
+                return Err(Error::UnknownTokenId(unk_id.as_u32()));
+            }
         }
 
         let mut trie = vec![TrieNode::default()];

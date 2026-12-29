@@ -147,8 +147,8 @@ impl PreTokenizer {
     /// Builds the pre-tokenizer corresponding to a GGUF `tokenizer.ggml.pre` identifier.
     ///
     /// Covers GPT-2, Llama-3/GLM-4/DBRX, Llama-4/GPT-4o/MiniMax, Qwen2/Qwen3.5/Qwen4,
-    /// DeepSeek-LLM/Coder/V3/JoyAI, Tekken/Pixtral, Kimi-K2, Command-R/Tiny-Aya, BailingMoE,
-    /// MiniCPM5, AFMoE, Mellum, Zonos3, and their GGUF aliases.
+    /// DeepSeek-LLM/Coder/V3/JoyAI, Tekken/Pixtral, Kimi-K2, Command-R/Tiny-Aya, Falcon,
+    /// StarCoder, Refact, BailingMoE, MiniCPM5, AFMoE, Mellum, Zonos3, and their GGUF aliases.
     ///
     /// # Errors
     ///
@@ -760,8 +760,16 @@ mod tests {
             vec!["abc", "123", "4", "中文"]
         );
 
-        // Command-R splits individual digits before GPT-2.
-        assert_eq!(decode_pieces("command-r", "v123"), vec!["v", "1", "2", "3"]);
+        // Command-R, StarCoder, and Refact split individual digits before GPT-2.
+        for pre in ["command-r", "starcoder", "refact"] {
+            assert_eq!(decode_pieces(pre, "v123"), vec!["v", "1", "2", "3"]);
+        }
+
+        // Falcon isolates punctuation runs and splits 3-digit groups.
+        assert_eq!(
+            decode_pieces("falcon", "a+b 1234"),
+            vec!["a", "+", "b", " ", "123", "4"]
+        );
 
         // Tiny-Aya groups digits from the right in threes.
         assert_eq!(decode_pieces("tiny_aya", "12345"), vec!["12", "345"]);

@@ -248,9 +248,7 @@ fn parse_bpe_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model,
         added_by_id.insert(tok.id, tok);
     }
 
-    if let Some(ref unk_piece) = raw.unk_token
-        && let Some(&id) = raw.vocab.get(unk_piece)
-    {
+    if let Some(&id) = raw.unk_token.as_deref().and_then(|u| raw.vocab.get(u)) {
         let idx = usize::try_from(id).map_err(|_| {
             Error::InvalidFormat(format!("unk token id {id} does not fit in usize"))
         })?;

@@ -80,10 +80,17 @@ const KIMI_K2_PRE_RE: &str = kimi_k2_pre_re!(
     r"\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}\x{20000}-\x{2A6DF}\x{2A700}-\x{2B73F}\x{2B740}-\x{2B81F}\x{2B820}-\x{2CEAF}\x{2CEB0}-\x{2EBEF}\x{2F800}-\x{2FA1F}"
 );
 
-/// Command-R / Mellum2 pre-tokenizer patterns.
+/// Command-R / StarCoder / Refact / Mellum2 pre-tokenizer patterns.
 const COMMAND_R_PRE_RES: [&str; 2] = [
     r"\p{N}",
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)",
+];
+
+/// Falcon pre-tokenizer patterns — 3 successive splits applied in order.
+const FALCON_PRE_RES: [&str; 3] = [
+    r"[\p{P}\$\+<=>\^~\|`]+",
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)",
+    r"[0-9][0-9][0-9]",
 ];
 
 /// Tiny Aya / Cohere2MoE pre-tokenizer patterns.
@@ -167,9 +174,13 @@ pub const GGUF_PRE_SPECS: &[(&str, GgufPreSplit)] = &[
     ("tekken-num3", GgufPreSplit::One(TEKKEN_NUM3_PRE_RE)),
     // Kimi-K2
     ("kimi-k2", GgufPreSplit::One(KIMI_K2_PRE_RE)),
-    // Command-R / Tiny-Aya / Cohere2MoE
+    // Command-R / StarCoder / Refact / Tiny-Aya / Cohere2MoE
     ("command-r", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("starcoder", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("refact", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
     ("mellum2", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    // Falcon
+    ("falcon", GgufPreSplit::Seq(&FALCON_PRE_RES)),
     ("tiny_aya", GgufPreSplit::Seq(&TINY_AYA_PRE_RES)),
     ("cohere2moe", GgufPreSplit::Seq(&TINY_AYA_PRE_RES)),
     // BailingMoE / LLaDA-MoE

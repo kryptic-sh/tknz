@@ -275,9 +275,7 @@ impl<'a> StreamDecoder<'a> {
     }
 
     fn push_text_piece(&self, piece: &str, out: &mut String) -> Result<()> {
-        if let Some(last_id) = self.last_token
-            && let Some(last_piece) = self.vocab.piece(last_id)
-        {
+        if let Some(last_piece) = self.last_token.and_then(|id| self.vocab.piece(id)) {
             let context = self
                 .decoder
                 .decode_pieces(vec![last_piece.to_owned()])?

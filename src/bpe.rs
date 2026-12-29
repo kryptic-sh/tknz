@@ -192,11 +192,12 @@ impl BpeModel {
             }
             for (split_byte, _) in piece.char_indices().skip(1) {
                 let (left, right) = piece.split_at(split_byte);
-                if let (Some(left_id), Some(right_id)) = (vocab.id(left), vocab.id(right))
-                    && vocab.kind(left_id) == Some(TokenKind::Normal)
-                    && vocab.kind(right_id) == Some(TokenKind::Normal)
-                {
-                    candidates.push((score, left_id, right_id, id));
+                if let (Some(left_id), Some(right_id)) = (vocab.id(left), vocab.id(right)) {
+                    if vocab.kind(left_id) == Some(TokenKind::Normal)
+                        && vocab.kind(right_id) == Some(TokenKind::Normal)
+                    {
+                        candidates.push((score, left_id, right_id, id));
+                    }
                 }
             }
         }
@@ -266,11 +267,11 @@ impl BpeModel {
             return Ok(());
         }
 
-        if self.config.ignore_merges
-            && let Some(id) = self.vocab.id(piece)
-        {
-            out.push(id);
-            return Ok(());
+        if self.config.ignore_merges {
+            if let Some(id) = self.vocab.id(piece) {
+                out.push(id);
+                return Ok(());
+            }
         }
 
         let mut initial_ids = Vec::with_capacity(piece.len());
@@ -455,10 +456,10 @@ fn spm_merge_order(a: (f32, TokenId, TokenId), b: (f32, TokenId, TokenId)) -> Or
 }
 
 fn validate_unk_token(vocab: &Vocab, unk_token: Option<TokenId>) -> Result<()> {
-    if let Some(unk_id) = unk_token
-        && vocab.piece(unk_id).is_none()
-    {
-        return Err(Error::UnknownTokenId(unk_id.as_u32()));
+    if let Some(unk_id) = unk_token {
+        if vocab.piece(unk_id).is_none() {
+            return Err(Error::UnknownTokenId(unk_id.as_u32()));
+        }
     }
     Ok(())
 }

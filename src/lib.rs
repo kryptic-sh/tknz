@@ -2,8 +2,37 @@
 //!
 //! `toks` provides zero-C-dependency tokenization, detokenization, and linear-time
 //! streaming UTF-8 decoding for LLM runtimes.
+//!
+//! # Quick start
+//!
+//! ```
+//! use toks::{BpeConfig, BpeModel, Decoder, PreTokenizer, StreamConfig, TokenKind, Tokenizer, Vocab};
+//!
+//! let mut vb = Vocab::builder();
+//! for b in 0u8..=255 {
+//!     vb.add_token(toks::byte_to_char(b).to_string(), TokenKind::Normal, None).unwrap();
+//! }
+//! vb.add_token("hi", TokenKind::Normal, None).unwrap();
+//! let vocab = vb.build().unwrap();
+//!
+//! let model = BpeModel::new(vocab, &[("h", "i")], BpeConfig::default()).unwrap();
+//! let tok = Tokenizer::builder(model)
+//!     .pre_tokenizer(Some(PreTokenizer::byte_level(false, true)))
+//!     .decoder(Decoder::ByteLevel)
+//!     .build()
+//!     .unwrap();
+//!
+//! let ids = tok.encode("hi", false).unwrap();
+//! assert_eq!(tok.decode(&ids, true).unwrap(), "hi");
+//!
+//! let mut stream = tok.stream_decoder(StreamConfig::new()).unwrap();
+//! let mut text = stream.push_slice(&ids).unwrap();
+//! text.push_str(&stream.flush());
+//! assert_eq!(text, "hi");
+//! ```
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod bpe;
 mod byte_level;

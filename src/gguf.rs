@@ -200,23 +200,23 @@ fn build_gguf_vocab(meta: &GgufTokenizerMeta) -> Result<Vocab> {
         ));
     }
 
-    if let Some(ref types) = meta.token_types
-        && types.len() != meta.tokens.len()
-    {
-        return Err(Error::InvalidFormat(format!(
-            "GGUF token_types length ({}) does not match tokens length ({})",
-            types.len(),
-            meta.tokens.len(),
-        )));
+    if let Some(types) = meta.token_types.as_deref() {
+        if types.len() != meta.tokens.len() {
+            return Err(Error::InvalidFormat(format!(
+                "GGUF token_types length ({}) does not match tokens length ({})",
+                types.len(),
+                meta.tokens.len(),
+            )));
+        }
     }
-    if let Some(ref scores) = meta.scores
-        && scores.len() != meta.tokens.len()
-    {
-        return Err(Error::InvalidFormat(format!(
-            "GGUF scores length ({}) does not match tokens length ({})",
-            scores.len(),
-            meta.tokens.len(),
-        )));
+    if let Some(scores) = meta.scores.as_deref() {
+        if scores.len() != meta.tokens.len() {
+            return Err(Error::InvalidFormat(format!(
+                "GGUF scores length ({}) does not match tokens length ({})",
+                scores.len(),
+                meta.tokens.len(),
+            )));
+        }
     }
 
     let is_gemma4 = meta.model == "gemma4";
@@ -282,12 +282,13 @@ fn build_gguf_gpt2(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
 
     let mut pre_tokenizer = PreTokenizer::from_gguf_pre(pre_name)?;
     let add_space_prefix = meta.add_space_prefix.unwrap_or(false);
-    if add_space_prefix
-        && let PreTokenizer::ByteLevel {
+    if add_space_prefix {
+        if let PreTokenizer::ByteLevel {
             add_prefix_space, ..
         } = &mut pre_tokenizer
-    {
-        *add_prefix_space = true;
+        {
+            *add_prefix_space = true;
+        }
     }
 
     let ignore_merges = meta
