@@ -104,7 +104,7 @@ jobs:
       - id: msrv
         shell: bash
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name=="toks") | .rust_version') || { echo "::error::could not read the toks package's rust-version from cargo metadata"; exit 1; }
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name=="tknz") | .rust_version') || { echo "::error::could not read the tknz package's rust-version from cargo metadata"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: kryptic-sh/actions/rust-setup@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
         with:
@@ -180,7 +180,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="toks") | .version')
+          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tknz") | .version')
           if [ "${TAG#v}" != "$crate" ]; then
             echo "tag $TAG does not match Cargo.toml version $crate"
             exit 1
@@ -199,16 +199,16 @@ jobs:
         shell: bash
         run: |
           version="${TAG#v}"
-          url="https://crates.io/api/v1/crates/toks/$version"
+          url="https://crates.io/api/v1/crates/tknz/$version"
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsS -A 'kryptic-sh-toks-ci (https://github.com/kryptic-sh/toks)' "$url" | jq -e --arg v "$version" '.version.num == $v and (.version.yanked | not)'; then
-              echo "toks $version is on crates.io"
+            if curl -fsS -A 'kryptic-sh-tknz-ci (https://github.com/kryptic-sh/tknz)' "$url" | jq -e --arg v "$version" '.version.num == $v and (.version.yanked | not)'; then
+              echo "tknz $version is on crates.io"
               exit 0
             fi
-            echo "attempt $attempt: toks $version not visible yet"
+            echo "attempt $attempt: tknz $version not visible yet"
             sleep 15
           done
-          echo "toks $version did not appear on crates.io"
+          echo "tknz $version did not appear on crates.io"
           exit 1
 
   github-release:

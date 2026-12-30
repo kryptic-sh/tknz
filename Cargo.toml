@@ -1,12 +1,12 @@
 [package]
-name = "toks"
+name = "tknz"
 version = "0.1.0"
 edition = "2024"
 # Edition 2024 itself needs 1.85; the msrv job in ci.yml tests on it.
 rust-version = "1.85"
 description = "Pure-Rust tokenizer for LLMs (GGUF & HuggingFace tokenizer.json)"
 license = "MIT"
-repository = "https://github.com/kryptic-sh/toks"
+repository = "https://github.com/kryptic-sh/tknz"
 authors = ["mxaddict <mxaddict@kryptic.sh>"]
 keywords = ["tokenizer", "llm", "bpe", "gguf", "sentencepiece"]
 categories = ["text-processing", "parsing"]

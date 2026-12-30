@@ -10,7 +10,7 @@ and this project adheres to
 
 ### Added
 
-- Initial `toks` crate scaffold with `#![forbid(unsafe_code)]`, typed `Error`
+- Initial `tknz` crate scaffold with `#![forbid(unsafe_code)]`, typed `Error`
   and `Result`, and core `TokenId`, `TokenKind`, and `SpecialToken` types.
 - `Vocab` and `VocabBuilder` (`src/vocab.rs`) storing token pieces, kinds,
   optional scores, and special-token metadata with lookup and decode-skip
@@ -63,4 +63,4 @@ and this project adheres to
 - CI, weekly cron (`cargo-deny`, `cargo-audit`, Miri), and crates.io publish
   workflows built on `kryptic-sh/actions`.
 
-[Unreleased]: https://github.com/kryptic-sh/toks/commits/main
+[Unreleased]: https://github.com/kryptic-sh/tknz/commits/main

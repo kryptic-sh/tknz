@@ -1,6 +1,6 @@
-# toks
+# tknz
 
-[![CI](https://github.com/kryptic-sh/toks/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/toks/actions/workflows/ci.yml)
+[![CI](https://github.com/kryptic-sh/tknz/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/tknz/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A pure-Rust tokenizer for large language models, supporting GGUF-embedded
@@ -33,7 +33,7 @@ zero C/C++ build dependencies, and linear-time streaming UTF-8 detokenization.
 ### Loading from HuggingFace `tokenizer.json`
 
 ```rust
-use toks::{StreamConfig, Tokenizer};
+use tknz::{StreamConfig, Tokenizer};
 
 let json = br#"{
   "version": "1.0",
@@ -55,16 +55,16 @@ let mut stream = tok.stream_decoder(StreamConfig::new())?;
 let mut out = stream.push_slice(&ids)?;
 out.push_str(&stream.flush());
 assert_eq!(out, "hello");
-# Ok::<(), toks::Error>(())
+# Ok::<(), tknz::Error>(())
 ```
 
 ### Loading from GGUF metadata
 
-`toks` accepts parsed `tokenizer.ggml.*` fields via `GgufTokenizerMeta` so
+`tknz` accepts parsed `tokenizer.ggml.*` fields via `GgufTokenizerMeta` so
 callers stay decoupled from any specific GGUF binary reader:
 
 ```rust
-use toks::{GgufTokenizerMeta, Tokenizer, byte_to_char};
+use tknz::{GgufTokenizerMeta, Tokenizer, byte_to_char};
 
 let mut tokens: Vec<String> = (0u8..=255).map(|b| byte_to_char(b).to_string()).collect();
 tokens.extend(["h", "i", "hi"].into_iter().map(str::to_owned));
@@ -80,7 +80,7 @@ let meta = GgufTokenizerMeta {
 let tok = Tokenizer::from_gguf(&meta)?;
 let ids = tok.encode("hi", false)?;
 assert_eq!(tok.decode(&ids, true)?, "hi");
-# Ok::<(), toks::Error>(())
+# Ok::<(), tknz::Error>(())
 ```
 
 ## Supported formats and pipelines
@@ -104,11 +104,11 @@ cargo test
 ```
 
 To run the `llama.cpp` `ggml-vocab-*.gguf` parity suite, point
-`TOKS_LLAMA_CPP_MODELS` at a directory containing `ggml-vocab-*.gguf` and their
+`TKNZ_LLAMA_CPP_MODELS` at a directory containing `ggml-vocab-*.gguf` and their
 `.inp`/`.out` fixtures:
 
 ```bash
-TOKS_LLAMA_CPP_MODELS=/path/to/llama.cpp/models cargo test --test gguf_parity -- --nocapture
+TKNZ_LLAMA_CPP_MODELS=/path/to/llama.cpp/models cargo test --test gguf_parity -- --nocapture
 ```
 
 See [docs/plan/core-tokenizer.md](docs/plan/core-tokenizer.md) for the

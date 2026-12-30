@@ -1,16 +1,16 @@
 //! Pure-Rust tokenizer for large language models (GGUF and HuggingFace `tokenizer.json`).
 //!
-//! `toks` provides zero-C-dependency tokenization, detokenization, and linear-time
+//! `tknz` provides zero-C-dependency tokenization, detokenization, and linear-time
 //! streaming UTF-8 decoding for LLM runtimes.
 //!
 //! # Quick start
 //!
 //! ```
-//! use toks::{BpeConfig, BpeModel, Decoder, PreTokenizer, StreamConfig, TokenKind, Tokenizer, Vocab};
+//! use tknz::{BpeConfig, BpeModel, Decoder, PreTokenizer, StreamConfig, TokenKind, Tokenizer, Vocab};
 //!
 //! let mut vb = Vocab::builder();
 //! for b in 0u8..=255 {
-//!     vb.add_token(toks::byte_to_char(b).to_string(), TokenKind::Normal, None).unwrap();
+//!     vb.add_token(tknz::byte_to_char(b).to_string(), TokenKind::Normal, None).unwrap();
 //! }
 //! vb.add_token("hi", TokenKind::Normal, None).unwrap();
 //! let vocab = vb.build().unwrap();

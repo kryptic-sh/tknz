@@ -2,17 +2,17 @@
 //! edge cases: BOS/EOS flags, special tokens embedded in text, streaming multibyte UTF-8,
 //! byte fallback, empty/whitespace inputs, and BPE/SPM/Unigram round-trips.
 
-use toks::BpeConfig;
-use toks::BpeModel;
-use toks::DecoderRoute;
-use toks::GgufTokenizerMeta;
-use toks::StreamConfig;
-use toks::TokenId;
-use toks::TokenKind;
-use toks::Tokenizer;
-use toks::Vocab;
-use toks::byte_to_char;
-use toks::check_sidecar_vocab;
+use tknz::BpeConfig;
+use tknz::BpeModel;
+use tknz::DecoderRoute;
+use tknz::GgufTokenizerMeta;
+use tknz::StreamConfig;
+use tknz::TokenId;
+use tknz::TokenKind;
+use tknz::Tokenizer;
+use tknz::Vocab;
+use tknz::byte_to_char;
+use tknz::check_sidecar_vocab;
 
 fn build_gguf_gpt2_meta(add_bos: Option<bool>, add_eos: Option<bool>) -> GgufTokenizerMeta {
     let mut tokens = Vec::new();

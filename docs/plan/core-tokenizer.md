@@ -80,7 +80,7 @@ dependencies) in `infr` and standalone consumers.
   and runtime special-token registration.
 - Format-agnostic GGUF metadata builder (`GgufTokenizerMeta`,
   `Tokenizer::from_gguf` in `src/gguf.rs`) accepting parsed GGUF metadata fields
-  without coupling `toks` to any GGUF binary reader, covering `gpt2`, `llama`,
+  without coupling `tknz` to any GGUF binary reader, covering `gpt2`, `llama`,
   `gemma4`, and `t5`.
 - HuggingFace `tokenizer.json` parser (`Tokenizer::from_hf_json`,
   `Tokenizer::from_hf_file` in `src/hf.rs`) backed by pure-Rust `serde` and

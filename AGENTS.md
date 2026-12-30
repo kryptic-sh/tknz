@@ -1,6 +1,6 @@
 # Repository instructions
 
-toks is a pure-Rust tokenizer for large language models (GGUF-embedded
+tknz is a pure-Rust tokenizer for large language models (GGUF-embedded
 vocabularies and HuggingFace `tokenizer.json`); see [README.md](README.md).
 Plans are listed in [docs/plan/README.md](docs/plan/README.md) and open work in
 [docs/backlog/README.md](docs/backlog/README.md).

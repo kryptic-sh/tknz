@@ -1465,7 +1465,7 @@ mod tests {
     #[test]
     fn hf_file_loader_returns_io_error_on_missing_path() {
         let err =
-            Tokenizer::from_hf_file(Path::new("/nonexistent/toks/tokenizer.json")).unwrap_err();
+            Tokenizer::from_hf_file(Path::new("/nonexistent/tknz/tokenizer.json")).unwrap_err();
         assert!(matches!(err, Error::Io { .. }));
     }
 
@@ -1551,7 +1551,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("toks-hf-dir-test-{}-{unique}", std::process::id()));
+            std::env::temp_dir().join(format!("tknz-hf-dir-test-{}-{unique}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("tokenizer.json"), tok_str.as_bytes()).unwrap();
         let from_dir_no_cfg = Tokenizer::from_hf_dir(&dir).unwrap();

@@ -1,4 +1,4 @@
-//! Integration tests verifying `toks` against `llama.cpp`'s `ggml-vocab-*.gguf` fixtures
+//! Integration tests verifying `tknz` against `llama.cpp`'s `ggml-vocab-*.gguf` fixtures
 //! and optional HuggingFace `tokenizer.json` sidecars.
 
 use std::env;
@@ -10,13 +10,13 @@ use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 
-use toks::GgufTokenizerMeta;
-use toks::StreamConfig;
-use toks::TokenId;
-use toks::Tokenizer;
-use toks::check_sidecar_vocab;
+use tknz::GgufTokenizerMeta;
+use tknz::StreamConfig;
+use tknz::TokenId;
+use tknz::Tokenizer;
+use tknz::check_sidecar_vocab;
 
-const ENV_MODELS_DIR: &str = "TOKS_LLAMA_CPP_MODELS";
+const ENV_MODELS_DIR: &str = "TKNZ_LLAMA_CPP_MODELS";
 const TEST_SEP: &str = "\n__ggml_vocab_test__\n";
 
 const GGUF_TYPE_UINT8: u32 = 0;
@@ -361,7 +361,7 @@ fn find_optional_hf_sidecar(models_dir: &Path, gguf_path: &Path) -> Option<PathB
 }
 
 #[test]
-fn llama_cpp_gguf_vocab_fixtures_match_toks_encode_and_decode() {
+fn llama_cpp_gguf_vocab_fixtures_match_tknz_encode_and_decode() {
     let Some(models_dir) = locate_models_dir() else {
         eprintln!("skipping gguf_parity: {ENV_MODELS_DIR} not set and no sibling fixture dir");
         return;

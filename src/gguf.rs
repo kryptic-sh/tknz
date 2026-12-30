@@ -24,7 +24,7 @@ const SIDECAR_CHECK_SAMPLES: usize = 64;
 
 /// Parsed `tokenizer.ggml.*` metadata fields passed to [`Tokenizer::from_gguf`].
 ///
-/// Decouples `toks` from any specific GGUF binary parser crate: callers extract these fields from
+/// Decouples `tknz` from any specific GGUF binary parser crate: callers extract these fields from
 /// their GGUF reader and hand them over directly.
 #[derive(Debug, Clone, Default)]
 pub struct GgufTokenizerMeta {
