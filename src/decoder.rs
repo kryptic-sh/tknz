@@ -1,5 +1,7 @@
 //! Composable token-piece decoders and streamability classification.
 
+use std::borrow::Cow;
+
 use crate::DEFAULT_METASPACE_REPLACEMENT;
 use crate::Error;
 use crate::PrependScheme;
@@ -277,6 +279,78 @@ impl Decoder {
         }
         let decoded = self.decode_pieces(pieces)?;
         Ok(decoded.concat())
+    }
+
+    /// Converts a single non-special vocabulary `piece` into its raw decoded byte sequence.
+    ///
+    /// Unlike [`Self::decode`], this preserves incomplete UTF-8 byte sequences without substituting
+    /// `U+FFFD`, and omits leading-space [`Self::Strip`] / [`Self::Metaspace`] boundary trimming
+    /// so individual vocabulary pieces (for example `"▁hello"` -> `b" hello"`, lone byte-level
+    /// `"\u{00C3}"` -> `[0xC3]`, or `"<0xE4>"` -> `[0xE4]`) keep their exact byte values for
+    /// token-trie construction and logprob inspection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if a regex-based [`Self::Replace`] fails during matching.
+    pub fn token_bytes(&self, piece: &str) -> Result<Vec<u8>> {
+        if piece.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut steps = Vec::new();
+        flatten_steps(self, &mut steps);
+
+        let has_byte_level = steps.iter().any(|step| matches!(step, Self::ByteLevel));
+        let has_byte_fallback = steps.iter().any(|step| matches!(step, Self::ByteFallback));
+
+        if has_byte_fallback {
+            if let Some(byte) = parse_hex_byte_token(piece) {
+                return Ok(vec![byte]);
+            }
+        }
+
+        if has_byte_level {
+            let mut bytes = Vec::with_capacity(piece.len());
+            let mut utf8_buf = [0u8; 4];
+            for ch in piece.chars() {
+                if let Some(byte) = byte_level::char_to_byte(ch) {
+                    bytes.push(byte);
+                } else {
+                    bytes.extend_from_slice(ch.encode_utf8(&mut utf8_buf).as_bytes());
+                }
+            }
+            return Ok(bytes);
+        }
+
+        let mut current = Cow::Borrowed(piece);
+        for step in steps {
+            match step {
+                Self::Replace { pattern, content } => {
+                    let next = pattern.replace(&current, content)?;
+                    if let Cow::Owned(owned) = next {
+                        current = Cow::Owned(owned);
+                    }
+                }
+                Self::Metaspace { replacement, .. } => {
+                    if current.contains(*replacement) {
+                        current = Cow::Owned(current.replace(*replacement, " "));
+                    }
+                }
+                Self::WordPiece { prefix, .. } => {
+                    if !prefix.is_empty() {
+                        if let Some(stripped) = current.strip_prefix(prefix.as_str()) {
+                            current = Cow::Owned(stripped.to_owned());
+                        }
+                    }
+                }
+                Self::ByteLevel
+                | Self::ByteFallback
+                | Self::Fuse
+                | Self::Strip { .. }
+                | Self::Sequence(_) => {}
+            }
+        }
+        Ok(current.into_owned().into_bytes())
     }
 }
 
@@ -823,5 +897,37 @@ mod tests {
             Decoder::word_piece("##", true).stream_route(),
             Err(Error::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn token_bytes_decodes_byte_level_byte_fallback_and_metaspace_without_stripping() {
+        let bl = Decoder::ByteLevel;
+        assert_eq!(bl.token_bytes("Ġhello").unwrap(), b" hello");
+        assert_eq!(bl.token_bytes("\u{00C3}").unwrap(), vec![0xC3]);
+        assert_eq!(bl.token_bytes("🚀").unwrap(), "🚀".as_bytes());
+        assert_eq!(bl.token_bytes("<0x41>").unwrap(), b"<0x41>");
+
+        let bf = Decoder::sequence(vec![
+            Decoder::replace_literal("▁", " "),
+            Decoder::ByteFallback,
+            Decoder::Fuse,
+            Decoder::strip(' ', 1, 0),
+        ]);
+        assert_eq!(bf.token_bytes("<0x41>").unwrap(), vec![0x41]);
+        assert_eq!(bf.token_bytes("▁hello").unwrap(), b" hello");
+        assert_eq!(bf.token_bytes("\u{00F3}n").unwrap(), "\u{00F3}n".as_bytes());
+
+        let ms = Decoder::default_metaspace(PrependScheme::Always);
+        assert_eq!(ms.token_bytes("▁hello").unwrap(), b" hello");
+        assert_eq!(ms.token_bytes("<0x41>").unwrap(), b"<0x41>");
+        assert_eq!(Decoder::Fuse.token_bytes("").unwrap(), Vec::<u8>::new());
+
+        let wp = Decoder::word_piece("##", true);
+        assert_eq!(wp.token_bytes("##ing").unwrap(), b"ing");
+        assert_eq!(wp.token_bytes("play").unwrap(), b"play");
+        assert_eq!(
+            Decoder::word_piece("", false).token_bytes("##ing").unwrap(),
+            b"##ing"
+        );
     }
 }

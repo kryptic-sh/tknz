@@ -99,6 +99,15 @@ impl Vocab {
         self.entries.is_empty()
     }
 
+    /// Iterates over every `(TokenId, &str)` entry in ascending [`TokenId`] order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (TokenId, &str)> + '_ {
+        self.entries.iter().enumerate().map(|(idx, entry)| {
+            let raw_id = u32::try_from(idx)
+                .expect("vocab length is validated against u32::MAX on construction");
+            (TokenId::new(raw_id), entry.piece.as_str())
+        })
+    }
+
     /// Returns the piece string for `id`, or `None` if `id` is out of range.
     #[must_use]
     pub fn piece(&self, id: TokenId) -> Option<&str> {
@@ -152,6 +161,18 @@ impl Vocab {
     #[must_use]
     pub fn is_user_defined(&self, id: TokenId) -> bool {
         self.kind(id) == Some(TokenKind::UserDefined)
+    }
+
+    /// Returns `true` if `id` has [`TokenKind::Unused`].
+    #[must_use]
+    pub fn is_unused(&self, id: TokenId) -> bool {
+        self.kind(id) == Some(TokenKind::Unused)
+    }
+
+    /// Returns `true` if `id` has [`TokenKind::Byte`].
+    #[must_use]
+    pub fn is_byte(&self, id: TokenId) -> bool {
+        self.kind(id) == Some(TokenKind::Byte)
     }
 
     /// Returns the [`SpecialToken`] metadata for `id`, if registered or synthesized from
@@ -428,15 +449,32 @@ mod tests {
         assert!(vocab.is_user_defined(user));
         assert!(!vocab.is_special(user));
         assert!(!vocab.is_control(user));
+        assert!(!vocab.is_unused(user));
+        assert!(!vocab.is_byte(user));
         assert!(vocab.special_token(user).is_some());
 
         assert_eq!(vocab.piece(unused), Some(""));
         assert_eq!(vocab.id(""), None);
         assert_eq!(vocab.kind(unused), Some(TokenKind::Unused));
+        assert!(vocab.is_unused(unused));
 
         assert_eq!(vocab.piece(byte_tok), Some("<0x0A>"));
         assert_eq!(vocab.kind(byte_tok), Some(TokenKind::Byte));
+        assert!(vocab.is_byte(byte_tok));
         assert!(!vocab.is_special(byte_tok));
+
+        let iterated: Vec<(TokenId, &str)> = vocab.iter().collect();
+        assert_eq!(
+            iterated,
+            vec![
+                (unk, "<unk>"),
+                (bos, "<s>"),
+                (hello, "hello"),
+                (user, "<tool>"),
+                (unused, ""),
+                (byte_tok, "<0x0A>"),
+            ]
+        );
 
         let missing = TokenId::new(999);
         assert_eq!(vocab.piece(missing), None);

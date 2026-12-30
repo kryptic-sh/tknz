@@ -798,8 +798,17 @@ mod tests {
             vec!["abc", "123", "4", "中文"]
         );
 
-        // Command-R, StarCoder, and Refact split individual digits before GPT-2.
-        for pre in ["command-r", "starcoder", "refact"] {
+        // Command-R, StarCoder, Refact, SmolLM, CodeShell, EXAONE, and Minerva split individual
+        // digits before GPT-2.
+        for pre in [
+            "command-r",
+            "starcoder",
+            "refact",
+            "smollm",
+            "codeshell",
+            "exaone",
+            "minerva-7b",
+        ] {
             assert_eq!(decode_pieces(pre, "v123"), vec!["v", "1", "2", "3"]);
         }
 
@@ -808,6 +817,89 @@ mod tests {
             decode_pieces("falcon", "a+b 1234"),
             vec!["a", "+", "b", " ", "123", "4"]
         );
+
+        // Chameleon isolates image tokens, two/four-space runs, individual digits, and punctuation.
+        assert_eq!(
+            decode_pieces("chameleon", "IMGIMGAZ  42!"),
+            vec!["IMGIMGAZ", "  ", "4", "2", "!"]
+        );
+
+        // SuperBPE splits digits in right-aligned groups of three without splitting on spaces.
+        assert_eq!(
+            decode_pieces("superbpe", "hello world 1234567"),
+            vec!["hello world ", "1", "234", "567"]
+        );
+
+        // Seed-Coder splits digits individually and separates newlines from punctuation runs.
+        assert_eq!(
+            decode_pieces("seed-coder", "a12!\nb"),
+            vec!["a", "1", "2", "!", "\n", "b"]
+        );
+
+        // UfakZeka keeps Turkish apostrophe suffixes attached instead of splitting English 's.
+        assert_eq!(decode_pieces("ufakzeka", "Ali'sin"), vec!["Ali", "'sin"]);
+        assert_eq!(decode_pieces("qwen2", "Ali'sin"), vec!["Ali", "'s", "in"]);
+
+        // Poro / BLOOM / GPT3-Finnish and Viking split around sentence punctuation; Viking splits
+        // digits individually.
+        assert_eq!(
+            decode_pieces("poro-chat", "hello, 12!"),
+            vec!["hello", ",", " 12", "!"]
+        );
+        assert_eq!(
+            decode_pieces("viking", "hello, 12!"),
+            vec!["hello", ",", " ", "1", "2", "!"]
+        );
+
+        // Flint, Spark 2.5, Youtu, Laguna, EXAONE-MoE, K2-Horizon, JAIS-2, Raon, and Grok-2.
+        assert_eq!(
+            decode_pieces("flint", "CamelCase1234中文"),
+            vec!["Camel", "Case", "123", "4", "中文"]
+        );
+        assert_eq!(
+            decode_pieces("spark2_5", "abc1234中文"),
+            vec!["abc", "1", "2", "3", "4", "中文"]
+        );
+        assert_eq!(
+            decode_pieces("youtu", "CamelCase한국어12"),
+            vec!["Camel", "Case", "한국어", "1", "2"]
+        );
+        assert_eq!(decode_pieces("laguna", "a\nb"), vec!["a", "\n", "b"]);
+        assert_eq!(
+            decode_pieces("exaone-moe", "a\u{0301} b"),
+            vec!["a\u{0301} b"]
+        );
+        assert_eq!(
+            decode_pieces("k2-horizon", "a\u{200D}b1234"),
+            vec!["a\u{200D}b", "123", "4"]
+        );
+        assert_eq!(decode_pieces("jais-2", "12345"), vec!["123", "45"]);
+        assert_eq!(
+            decode_pieces("raon", "12345東京"),
+            vec!["12", "345", "東京"]
+        );
+        assert_eq!(
+            decode_pieces("grok-2", "It's 12"),
+            vec!["It", "'s", " ", "1", "2"]
+        );
+        assert_eq!(
+            decode_pieces("nemotron-3.5-embed", "12345"),
+            vec!["1", "2", "3", "4", "5"]
+        );
+        assert_eq!(
+            decode_pieces("granite-embed-multi-97m", "CamelCase"),
+            vec!["Camel", "Case"]
+        );
+
+        assert!(crate::pre_patterns::gguf_pre_ignore_merges("youtu"));
+        assert!(crate::pre_patterns::gguf_pre_ignore_merges(
+            "nemotron-3.5-embed"
+        ));
+        assert!(crate::pre_patterns::gguf_pre_ignore_merges(
+            "granite-embed-multi-97m"
+        ));
+        assert!(!crate::pre_patterns::gguf_pre_ignore_merges("smollm"));
+        assert!(!crate::pre_patterns::gguf_pre_ignore_merges("seed-coder"));
 
         // Tiny-Aya groups digits from the right in threes.
         assert_eq!(decode_pieces("tiny_aya", "12345"), vec!["12", "345"]);

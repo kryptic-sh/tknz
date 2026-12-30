@@ -51,6 +51,8 @@ pub struct GgufTokenizerMeta {
     pub pad_token_id: Option<u32>,
     /// `tokenizer.ggml.eot_token_id`.
     pub eot_token_id: Option<u32>,
+    /// `tokenizer.ggml.eom_token_id` (added to `eog_ids` alongside `eot_token_id`).
+    pub eom_token_id: Option<u32>,
     /// `tokenizer.ggml.seperator_token_id` (BERT `[SEP]` token ID).
     pub sep_token_id: Option<u32>,
     /// `tokenizer.ggml.cls_token_id` (BERT `[CLS]` token ID).
@@ -67,6 +69,8 @@ pub struct GgufTokenizerMeta {
     pub remove_extra_whitespaces: Option<bool>,
     /// `tokenizer.ggml.ignore_merges` (overrides the per-`pre` default when set).
     pub ignore_merges: Option<bool>,
+    /// `tokenizer.ggml.normalizer.nfc` (apply Unicode NFC normalization when `true`).
+    pub normalizer_nfc: Option<bool>,
     /// `tokenizer.ggml.normalizer.lowercase` (overrides the per-model default when set).
     pub normalizer_lowercase: Option<bool>,
     /// `tokenizer.ggml.normalizer.strip_accents` (overrides the per-model default when set).
@@ -288,6 +292,10 @@ fn parse_gguf_merges(merges: &[String]) -> Vec<(&str, &str)> {
     pairs
 }
 
+fn collect_extra_eog_ids(meta: &GgufTokenizerMeta) -> Vec<TokenId> {
+    meta.eom_token_id.into_iter().map(TokenId::new).collect()
+}
+
 fn build_gguf_gpt2(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
     let vocab = build_gguf_vocab(meta)?;
     let pre_name = match meta.pre.as_deref() {
@@ -327,14 +335,15 @@ fn build_gguf_gpt2(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         }
     };
 
-    let normalizer = if meta.remove_extra_whitespaces.unwrap_or(false) {
-        Normalizer::sequence(vec![
-            Normalizer::strip(true, true),
-            Normalizer::replace_regex(r"\s+", " ")?,
-        ])
-    } else {
-        Normalizer::Identity
-    };
+    let mut norm_steps = Vec::new();
+    if meta.normalizer_nfc.unwrap_or(false) {
+        norm_steps.push(Normalizer::Nfc);
+    }
+    if meta.remove_extra_whitespaces.unwrap_or(false) {
+        norm_steps.push(Normalizer::strip(true, true));
+        norm_steps.push(Normalizer::replace_regex(r"\s+", " ")?);
+    }
+    let normalizer = collapse_normalizer_steps(norm_steps);
 
     Tokenizer::builder(bpe)
         .normalizer(normalizer)
@@ -345,6 +354,7 @@ fn build_gguf_gpt2(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         .unk_id(unk_id)
         .pad_id(meta.pad_token_id.map(TokenId::new))
         .eot_id(meta.eot_token_id.map(TokenId::new))
+        .eog_ids(collect_extra_eog_ids(meta))
         .add_bos(meta.add_bos_token.unwrap_or(false))
         .add_eos(meta.add_eos_token.unwrap_or(false))
         .build()
@@ -377,6 +387,7 @@ fn build_gguf_spm_bpe(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
     let is_llama = meta.model == "llama";
     let add_space_prefix = meta.add_space_prefix.unwrap_or(is_llama);
     let remove_extra_ws = meta.remove_extra_whitespaces.unwrap_or(false);
+    let use_nfc = meta.normalizer_nfc.unwrap_or(false);
 
     let (normalizer, pre_tokenizer) = match meta.metaspace_prepend_scheme.as_deref() {
         Some("first") => {
@@ -385,11 +396,11 @@ fn build_gguf_spm_bpe(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
             } else {
                 PrependScheme::Never
             };
-            let norm = build_spm_normalizer(false, remove_extra_ws, false)?;
+            let norm = build_spm_normalizer(use_nfc, false, remove_extra_ws, false)?;
             (norm, PreTokenizer::default_metaspace(scheme, false))
         }
         Some("never") | Some("always") | None => {
-            let norm = build_spm_normalizer(false, remove_extra_ws, add_space_prefix)?;
+            let norm = build_spm_normalizer(use_nfc, false, remove_extra_ws, add_space_prefix)?;
             (
                 norm,
                 PreTokenizer::default_metaspace(PrependScheme::Never, false),
@@ -413,6 +424,7 @@ fn build_gguf_spm_bpe(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         .unk_id(unk_id)
         .pad_id(meta.pad_token_id.map(TokenId::new))
         .eot_id(meta.eot_token_id.map(TokenId::new))
+        .eog_ids(collect_extra_eog_ids(meta))
         .add_bos(meta.add_bos_token.unwrap_or(is_llama))
         .add_eos(meta.add_eos_token.unwrap_or(false))
         .build()
@@ -432,7 +444,8 @@ fn build_gguf_t5(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
 
     let add_space_prefix = meta.add_space_prefix.unwrap_or(true);
     let remove_extra_ws = meta.remove_extra_whitespaces.unwrap_or(true);
-    let normalizer = build_spm_normalizer(true, remove_extra_ws, add_space_prefix)?;
+    let use_nfc = meta.normalizer_nfc.unwrap_or(false);
+    let normalizer = build_spm_normalizer(use_nfc, true, remove_extra_ws, add_space_prefix)?;
     let pre_tokenizer = PreTokenizer::default_metaspace(PrependScheme::Never, false);
     let decoder = build_spm_decoder(add_space_prefix);
 
@@ -445,6 +458,7 @@ fn build_gguf_t5(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         .unk_id(unk_id)
         .pad_id(meta.pad_token_id.map(TokenId::new))
         .eot_id(meta.eot_token_id.map(TokenId::new))
+        .eog_ids(collect_extra_eog_ids(meta))
         .add_bos(meta.add_bos_token.unwrap_or(false))
         .add_eos(meta.add_eos_token.unwrap_or(true))
         .build()
@@ -520,17 +534,30 @@ fn build_gguf_bert(meta: &GgufTokenizerMeta) -> Result<Tokenizer> {
         .unk_id(unk_id)
         .pad_id(pad_id)
         .eot_id(meta.eot_token_id.map(TokenId::new))
+        .eog_ids(collect_extra_eog_ids(meta))
         .add_bos(add_bos)
         .add_eos(add_eos)
         .build()
 }
 
+fn collapse_normalizer_steps(mut steps: Vec<Normalizer>) -> Normalizer {
+    match steps.len() {
+        0 => Normalizer::Identity,
+        1 => steps.pop().expect("steps has length 1"),
+        _ => Normalizer::sequence(steps),
+    }
+}
+
 fn build_spm_normalizer(
+    use_nfc: bool,
     use_nfkc: bool,
     remove_extra_ws: bool,
     add_space_prefix: bool,
 ) -> Result<Normalizer> {
     let mut steps = Vec::new();
+    if use_nfc {
+        steps.push(Normalizer::Nfc);
+    }
     if use_nfkc {
         steps.push(Normalizer::Nfkc);
     }
@@ -541,11 +568,7 @@ fn build_spm_normalizer(
     if add_space_prefix {
         steps.push(Normalizer::prepend("▁"));
     }
-    Ok(match steps.len() {
-        0 => Normalizer::Identity,
-        1 => steps.pop().expect("steps has length 1"),
-        _ => Normalizer::sequence(steps),
-    })
+    Ok(collapse_normalizer_steps(steps))
 }
 
 fn build_spm_decoder(strip_leading_space: bool) -> Decoder {
@@ -899,5 +922,30 @@ mod tests {
         let ids = tok.encode("Äpfel", false).unwrap();
         assert_eq!(ids, vec![TokenId::new(3), TokenId::new(4)]);
         assert_eq!(tok.decode(&ids, true).unwrap(), "Apfel");
+    }
+
+    #[test]
+    fn gguf_gpt2_applies_normalizer_nfc_and_eom_token_id() {
+        let (mut tokens, mut types) = byte_level_base_tokens();
+        let eom_id = u32::try_from(tokens.len()).unwrap();
+        tokens.push("<|eom_id|>".to_owned());
+        types.push(3);
+        let meta = GgufTokenizerMeta {
+            model: "gpt2".to_owned(),
+            pre: Some("llama3".to_owned()),
+            tokens,
+            token_types: Some(types),
+            merges: Some(Vec::new()),
+            eom_token_id: Some(eom_id),
+            normalizer_nfc: Some(true),
+            ..Default::default()
+        };
+
+        let tok = Tokenizer::from_gguf(&meta).unwrap();
+        assert!(tok.is_eog(TokenId::new(eom_id)));
+        // Decomposed "e\u{0301}" normalizes via NFC to precomposed "é" (U+00E9).
+        let decomposed = tok.encode("e\u{0301}", false).unwrap();
+        let composed = tok.encode("\u{00E9}", false).unwrap();
+        assert_eq!(decomposed, composed);
     }
 }

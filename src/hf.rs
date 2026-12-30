@@ -1,6 +1,7 @@
 //! HuggingFace `tokenizer.json` loader for [`Tokenizer`].
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -34,14 +35,15 @@ use crate::decoder::parse_hex_byte_token;
 const MAX_JSON_VOCAB_SIZE: usize = 16_777_216;
 
 impl Tokenizer {
-    /// Parses a HuggingFace `tokenizer.json` payload into a [`Tokenizer`].
+    /// Loads a HuggingFace `tokenizer.json` payload from JSON bytes.
     ///
     /// Supports `BPE`, `Unigram`, and `WordPiece` models, `added_tokens` (`lstrip`, `rstrip`,
     /// `single_word`, `normalized`, `special`), `normalizer` (`NFC`, `NFKC`, `Replace`, `Prepend`,
     /// `Strip`, `BertNormalizer`, `Sequence`), `pre_tokenizer` (`ByteLevel`, `Split`,
     /// `Metaspace`, `Digits`, `BertPreTokenizer`, `Sequence`), `decoder` (`ByteLevel`,
     /// `ByteFallback`, `Replace`, `Fuse`, `Strip`, `Metaspace`, `WordPiece`, `Sequence`), and
-    /// `post_processor` (`TemplateProcessing`, `BertProcessing`, `ByteLevel`, `Sequence`).
+    /// `post_processor` (`TemplateProcessing`, `BertProcessing`, `RobertaProcessing`, `ByteLevel`,
+    /// `Sequence`).
     ///
     /// # Errors
     ///
@@ -51,8 +53,54 @@ impl Tokenizer {
     /// Returns [`Error::UnknownTokenId`] if a referenced special token ID is outside the
     /// vocabulary.
     pub fn from_hf_json(bytes: &[u8]) -> Result<Self> {
-        let root: HfTokenizerJson = serde_json::from_slice(bytes)
+        Self::from_hf_json_with_config(bytes, None)
+    }
+
+    /// Parses a HuggingFace `tokenizer.json` payload from a UTF-8 JSON string.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from [`Self::from_hf_json`].
+    pub fn from_hf_str(json: &str) -> Result<Self> {
+        Self::from_hf_json(json.as_bytes())
+    }
+
+    /// Parses a HuggingFace `tokenizer.json` payload together with an optional
+    /// `tokenizer_config.json` payload.
+    ///
+    /// When `tokenizer_config_json` is provided:
+    /// - `added_tokens_decoder` entries missing from `tokenizer.json`'s `added_tokens` are
+    ///   registered with their special/stripping flags.
+    /// - `bos_token` (falling back to `cls_token`), `eos_token` (falling back to `sep_token`),
+    ///   `unk_token`, and `pad_token` populate any boundary token IDs left unset by
+    ///   `tokenizer.json` (looked up in the vocabulary).
+    /// - `add_bos_token` and `add_eos_token` fill boundary-addition flags left unset by
+    ///   `post_processor`.
+    /// - `additional_special_tokens` matching existing vocabulary pieces are marked special if not
+    ///   already registered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if either JSON payload is malformed or missing required
+    /// fields.
+    /// Returns [`Error::Unsupported`] if `tokenizer.json` uses an unsupported model, normalizer,
+    /// pre-tokenizer, decoder, or post-processor type.
+    /// Returns [`Error::UnknownTokenId`] if a referenced special token ID is outside the
+    /// vocabulary.
+    pub fn from_hf_json_with_config(
+        tokenizer_json: &[u8],
+        tokenizer_config_json: Option<&[u8]>,
+    ) -> Result<Self> {
+        let mut root: HfTokenizerJson = serde_json::from_slice(tokenizer_json)
             .map_err(|e| Error::InvalidFormat(format!("failed to parse tokenizer.json: {e}")))?;
+        let config = match tokenizer_config_json {
+            Some(cfg_bytes) => Some(parse_tokenizer_config(cfg_bytes)?),
+            None => None,
+        };
+
+        if let Some(ref cfg) = config {
+            merge_config_added_tokens(&mut root.added_tokens, &cfg.added_tokens_decoder);
+        }
 
         let normalizer = match root.normalizer {
             Some(val) => parse_normalizer(&val)?,
@@ -67,27 +115,79 @@ impl Tokenizer {
             None => Decoder::Sequence(Vec::new()),
         };
 
-        let (model, unk_id) = parse_model(&root.model, &root.added_tokens)?;
+        let (model, mut unk_id) = parse_model(&root.model, &root.added_tokens)?;
         let post = match root.post_processor {
             Some(val) => parse_post_processor(&val)?,
             None => PostProcessorInfo::default(),
         };
+
+        let mut bos_id = post.bos_id;
+        let mut eos_id = post.eos_id;
+        let mut pad_id = None;
+        let mut add_bos = post.add_bos;
+        let mut add_eos = post.add_eos;
+
+        if let Some(ref cfg) = config {
+            let vocab = model.vocab();
+            if bos_id.is_none() {
+                bos_id = cfg
+                    .bos_token
+                    .as_deref()
+                    .or(cfg.cls_token.as_deref())
+                    .and_then(|piece| vocab.id(piece));
+            }
+            if eos_id.is_none() {
+                eos_id = cfg
+                    .eos_token
+                    .as_deref()
+                    .or(cfg.sep_token.as_deref())
+                    .and_then(|piece| vocab.id(piece));
+            }
+            if unk_id.is_none() {
+                unk_id = cfg.unk_token.as_deref().and_then(|piece| vocab.id(piece));
+            }
+            pad_id = cfg.pad_token.as_deref().and_then(|piece| vocab.id(piece));
+            if add_bos.is_none() {
+                add_bos = cfg.add_bos_token;
+            }
+            if add_eos.is_none() {
+                add_eos = cfg.add_eos_token;
+            }
+        }
 
         let mut builder = Self::builder(model)
             .normalizer(normalizer)
             .pre_tokenizer(pre_tokenizer)
             .decoder(decoder)
             .unk_id(unk_id)
-            .bos_id(post.bos_id)
-            .eos_id(post.eos_id)
-            .add_bos(post.add_bos)
-            .add_eos(post.add_eos);
+            .bos_id(bos_id)
+            .eos_id(eos_id)
+            .pad_id(pad_id)
+            .add_bos(add_bos.unwrap_or(false))
+            .add_eos(add_eos.unwrap_or(false));
 
         if !post.eog_ids.is_empty() {
             builder = builder.eog_ids(post.eog_ids);
         }
 
-        builder.build()
+        let mut tok = builder.build()?;
+        if let Some(ref cfg) = config {
+            for content in &cfg.additional_special_tokens {
+                if let Some(id) = tok.token_to_id(content) {
+                    if !tok.vocab().is_special(id) {
+                        let updated = match tok.vocab().special_token(id).cloned() {
+                            Some(mut existing) => {
+                                existing.special = true;
+                                existing
+                            }
+                            None => SpecialToken::new(id, content.as_str(), true),
+                        };
+                        tok.add_special_token(updated)?;
+                    }
+                }
+            }
+        }
+        Ok(tok)
     }
 
     /// Loads a HuggingFace `tokenizer.json` file from disk.
@@ -100,6 +200,31 @@ impl Tokenizer {
         let bytes = fs::read(path)
             .map_err(|e| Error::io(format!("reading tokenizer file {}", path.display()), e))?;
         Self::from_hf_json(&bytes)
+    }
+
+    /// Loads a HuggingFace tokenizer directory containing `tokenizer.json` and an optional
+    /// `tokenizer_config.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if reading `tokenizer.json` (or an existing `tokenizer_config.json`)
+    /// fails, or propagates any parsing error from [`Self::from_hf_json_with_config`].
+    pub fn from_hf_dir(dir: &Path) -> Result<Self> {
+        let tok_path = dir.join("tokenizer.json");
+        let tok_bytes = fs::read(&tok_path)
+            .map_err(|e| Error::io(format!("reading tokenizer file {}", tok_path.display()), e))?;
+        let cfg_path = dir.join("tokenizer_config.json");
+        let cfg_bytes = match fs::read(&cfg_path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(Error::io(
+                    format!("reading tokenizer config {}", cfg_path.display()),
+                    e,
+                ));
+            }
+        };
+        Self::from_hf_json_with_config(&tok_bytes, cfg_bytes.as_deref())
     }
 }
 
@@ -181,8 +306,152 @@ struct PostProcessorInfo {
     bos_id: Option<TokenId>,
     eos_id: Option<TokenId>,
     eog_ids: Vec<TokenId>,
-    add_bos: bool,
-    add_eos: bool,
+    add_bos: Option<bool>,
+    add_eos: Option<bool>,
+}
+
+struct ParsedTokenizerConfig {
+    bos_token: Option<String>,
+    cls_token: Option<String>,
+    eos_token: Option<String>,
+    sep_token: Option<String>,
+    unk_token: Option<String>,
+    pad_token: Option<String>,
+    add_bos_token: Option<bool>,
+    add_eos_token: Option<bool>,
+    added_tokens_decoder: Vec<HfAddedToken>,
+    additional_special_tokens: Vec<String>,
+}
+
+fn parse_config_token_text(val: Option<&Value>, label: &str) -> Result<Option<String>> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok((!s.is_empty()).then(|| s.clone())),
+        Some(Value::Object(map)) => match map.get("content") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok((!s.is_empty()).then(|| s.clone())),
+            Some(_) => Err(Error::InvalidFormat(format!(
+                "tokenizer_config.json {label}.content must be a string"
+            ))),
+        },
+        Some(_) => Err(Error::InvalidFormat(format!(
+            "tokenizer_config.json {label} must be a string, object, or null"
+        ))),
+    }
+}
+
+fn parse_tokenizer_config(bytes: &[u8]) -> Result<ParsedTokenizerConfig> {
+    let val: Value = serde_json::from_slice(bytes)
+        .map_err(|e| Error::InvalidFormat(format!("failed to parse tokenizer_config.json: {e}")))?;
+    let obj = val.as_object().ok_or_else(|| {
+        Error::InvalidFormat("tokenizer_config.json root must be a JSON object".to_owned())
+    })?;
+
+    let mut added_tokens_decoder = Vec::new();
+    if let Some(decoder_val) = obj.get("added_tokens_decoder").filter(|v| !v.is_null()) {
+        let map = decoder_val.as_object().ok_or_else(|| {
+            Error::InvalidFormat(
+                "tokenizer_config.json added_tokens_decoder must be an object".to_owned(),
+            )
+        })?;
+        for (raw_id, entry_val) in map {
+            let id = raw_id.parse::<u32>().map_err(|_| {
+                Error::InvalidFormat(format!(
+                    "tokenizer_config.json added_tokens_decoder key {raw_id:?} is not a u32"
+                ))
+            })?;
+            let content = required_str(
+                entry_val,
+                "content",
+                "tokenizer_config.json added_tokens_decoder entry",
+            )?;
+            let single_word = parse_bool_or_default(
+                entry_val.get("single_word"),
+                false,
+                "added_tokens_decoder single_word",
+            )?;
+            let lstrip = parse_bool_or_default(
+                entry_val.get("lstrip"),
+                false,
+                "added_tokens_decoder lstrip",
+            )?;
+            let rstrip = parse_bool_or_default(
+                entry_val.get("rstrip"),
+                false,
+                "added_tokens_decoder rstrip",
+            )?;
+            let normalized = parse_bool_or_default(
+                entry_val.get("normalized"),
+                false,
+                "added_tokens_decoder normalized",
+            )?;
+            let special = parse_bool_or_default(
+                entry_val.get("special"),
+                false,
+                "added_tokens_decoder special",
+            )?;
+            added_tokens_decoder.push(HfAddedToken {
+                id,
+                content: content.to_owned(),
+                single_word,
+                lstrip,
+                rstrip,
+                normalized,
+                special,
+            });
+        }
+        added_tokens_decoder.sort_by_key(|tok| tok.id);
+    }
+
+    let mut additional_special_tokens = Vec::new();
+    if let Some(extra_val) = obj
+        .get("additional_special_tokens")
+        .filter(|v| !v.is_null())
+    {
+        let arr = extra_val.as_array().ok_or_else(|| {
+            Error::InvalidFormat(
+                "tokenizer_config.json additional_special_tokens must be an array".to_owned(),
+            )
+        })?;
+        for item in arr {
+            if let Some(text) = parse_config_token_text(Some(item), "additional_special_tokens")? {
+                additional_special_tokens.push(text);
+            }
+        }
+    }
+
+    Ok(ParsedTokenizerConfig {
+        bos_token: parse_config_token_text(obj.get("bos_token"), "bos_token")?,
+        cls_token: parse_config_token_text(obj.get("cls_token"), "cls_token")?,
+        eos_token: parse_config_token_text(obj.get("eos_token"), "eos_token")?,
+        sep_token: parse_config_token_text(obj.get("sep_token"), "sep_token")?,
+        unk_token: parse_config_token_text(obj.get("unk_token"), "unk_token")?,
+        pad_token: parse_config_token_text(obj.get("pad_token"), "pad_token")?,
+        add_bos_token: parse_opt_bool(obj.get("add_bos_token"), "add_bos_token")?,
+        add_eos_token: parse_opt_bool(obj.get("add_eos_token"), "add_eos_token")?,
+        added_tokens_decoder,
+        additional_special_tokens,
+    })
+}
+
+fn merge_config_added_tokens(added_tokens: &mut Vec<HfAddedToken>, from_config: &[HfAddedToken]) {
+    if from_config.is_empty() {
+        return;
+    }
+    let existing_ids: HashSet<u32> = added_tokens.iter().map(|tok| tok.id).collect();
+    for tok in from_config {
+        if !existing_ids.contains(&tok.id) {
+            added_tokens.push(HfAddedToken {
+                id: tok.id,
+                content: tok.content.clone(),
+                single_word: tok.single_word,
+                lstrip: tok.lstrip,
+                rstrip: tok.rstrip,
+                normalized: tok.normalized,
+                special: tok.special,
+            });
+        }
+    }
 }
 
 fn parse_model(val: &Value, added_tokens: &[HfAddedToken]) -> Result<(Model, Option<TokenId>)> {
@@ -653,7 +922,7 @@ fn parse_post_processor(val: &Value) -> Result<PostProcessorInfo> {
     match ty {
         "ByteLevel" => Ok(PostProcessorInfo::default()),
         "TemplateProcessing" => parse_template_processing(val),
-        "BertProcessing" => parse_bert_processing(val),
+        "BertProcessing" | "RobertaProcessing" => parse_bert_processing(val, ty),
         "Sequence" => {
             let items = required_array(val, "processors", "Sequence post_processor")?;
             let mut merged = PostProcessorInfo::default();
@@ -661,10 +930,14 @@ fn parse_post_processor(val: &Value) -> Result<PostProcessorInfo> {
                 let info = parse_post_processor(item)?;
                 if info.bos_id.is_some() {
                     merged.bos_id = info.bos_id;
+                }
+                if info.add_bos.is_some() {
                     merged.add_bos = info.add_bos;
                 }
                 if info.eos_id.is_some() {
                     merged.eos_id = info.eos_id;
+                }
+                if info.add_eos.is_some() {
                     merged.add_eos = info.add_eos;
                 }
                 merged.eog_ids.extend(info.eog_ids);
@@ -719,10 +992,10 @@ fn parse_template_processing(val: &Value) -> Result<PostProcessorInfo> {
             let id = lookup_special(name)?;
             if !seen_sequence && info.bos_id.is_none() {
                 info.bos_id = Some(id);
-                info.add_bos = true;
+                info.add_bos = Some(true);
             } else if seen_sequence {
                 info.eos_id = Some(id);
-                info.add_eos = true;
+                info.add_eos = Some(true);
                 info.eog_ids.push(id);
             }
         }
@@ -731,16 +1004,14 @@ fn parse_template_processing(val: &Value) -> Result<PostProcessorInfo> {
     Ok(info)
 }
 
-fn parse_bert_processing(val: &Value) -> Result<PostProcessorInfo> {
+fn parse_bert_processing(val: &Value, proc_type: &str) -> Result<PostProcessorInfo> {
     let parse_pair = |field: &str| -> Result<TokenId> {
-        let arr = required_array(val, field, "BertProcessing post_processor")?;
+        let arr = required_array(val, field, &format!("{proc_type} post_processor"))?;
         let raw = arr.get(1).and_then(Value::as_u64).ok_or_else(|| {
-            Error::InvalidFormat(format!("BertProcessing {field:?} must be [token, id]"))
+            Error::InvalidFormat(format!("{proc_type} {field:?} must be [token, id]"))
         })?;
         let id_u32 = u32::try_from(raw).map_err(|_| {
-            Error::InvalidFormat(format!(
-                "BertProcessing {field:?} id {raw} exceeds u32::MAX"
-            ))
+            Error::InvalidFormat(format!("{proc_type} {field:?} id {raw} exceeds u32::MAX"))
         })?;
         Ok(TokenId::new(id_u32))
     };
@@ -751,8 +1022,8 @@ fn parse_bert_processing(val: &Value) -> Result<PostProcessorInfo> {
         bos_id: Some(cls_id),
         eos_id: Some(sep_id),
         eog_ids: vec![sep_id],
-        add_bos: true,
-        add_eos: true,
+        add_bos: Some(true),
+        add_eos: Some(true),
     })
 }
 
@@ -1196,5 +1467,139 @@ mod tests {
         let err =
             Tokenizer::from_hf_file(Path::new("/nonexistent/toks/tokenizer.json")).unwrap_err();
         assert!(matches!(err, Error::Io { .. }));
+    }
+
+    #[test]
+    fn hf_str_and_tokenizer_config_json_populate_special_ids_and_flags() {
+        let mut vocab = byte_level_vocab_json();
+        vocab.insert("h".to_owned(), json!(b'h'));
+        vocab.insert("i".to_owned(), json!(b'i'));
+        vocab.insert("hi".to_owned(), json!(256));
+        vocab.insert("<|bos|>".to_owned(), json!(257));
+        vocab.insert("<|im_end|>".to_owned(), json!(258));
+        vocab.insert("<|pad|>".to_owned(), json!(259));
+        vocab.insert("<|unk|>".to_owned(), json!(260));
+        vocab.insert("<|extra|>".to_owned(), json!(261));
+
+        let tok_json = json!({
+            "version": "1.0",
+            "added_tokens": [
+                {"id": 257, "content": "<|bos|>", "special": true},
+                {"id": 261, "content": "<|extra|>", "special": false, "lstrip": true, "single_word": true}
+            ],
+            "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+            "post_processor": {"type": "ByteLevel", "add_prefix_space": false},
+            "decoder": {"type": "ByteLevel"},
+            "model": {
+                "type": "BPE",
+                "vocab": vocab,
+                "merges": ["h i"]
+            }
+        });
+        let tok_str = serde_json::to_string(&tok_json).unwrap();
+        let plain = Tokenizer::from_hf_str(&tok_str).unwrap();
+        assert_eq!(plain.bos_id(), None);
+        assert!(!plain.add_bos());
+
+        let cfg_json = json!({
+            "bos_token": "<|bos|>",
+            "eos_token": {"content": "<|im_end|>"},
+            "pad_token": "<|pad|>",
+            "unk_token": "<|unk|>",
+            "add_bos_token": true,
+            "add_eos_token": true,
+            "added_tokens_decoder": {
+                "258": {"content": "<|im_end|>", "special": true},
+                "262": {"content": "<|late_added|>", "special": false}
+            },
+            "additional_special_tokens": ["<|extra|>"]
+        });
+        let cfg_bytes = serde_json::to_vec(&cfg_json).unwrap();
+        let tok =
+            Tokenizer::from_hf_json_with_config(tok_str.as_bytes(), Some(&cfg_bytes)).unwrap();
+
+        assert_eq!(tok.bos_id(), Some(TokenId::new(257)));
+        assert_eq!(tok.eos_id(), Some(TokenId::new(258)));
+        assert_eq!(tok.pad_id(), Some(TokenId::new(259)));
+        assert_eq!(tok.unk_id(), Some(TokenId::new(260)));
+        assert!(tok.add_bos());
+        assert!(tok.add_eos());
+        let extra_id = TokenId::new(261);
+        assert!(tok.vocab().is_special(extra_id));
+        let extra_meta = tok.vocab().special_token(extra_id).unwrap();
+        assert!(extra_meta.lstrip);
+        assert!(extra_meta.single_word);
+        assert_eq!(tok.id_to_token(TokenId::new(262)), Some("<|late_added|>"));
+        assert!(tok.vocab().is_user_defined(TokenId::new(262)));
+
+        let ids = tok.encode_with_specials("<|late_added|>hi").unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                TokenId::new(257),
+                TokenId::new(262),
+                TokenId::new(256),
+                TokenId::new(258),
+            ]
+        );
+        assert_eq!(tok.decode(&ids, true).unwrap(), "<|late_added|>hi");
+
+        // Directory loader reads tokenizer.json + optional tokenizer_config.json, and handles
+        // absent tokenizer_config.json cleanly.
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("toks-hf-dir-test-{}-{unique}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tokenizer.json"), tok_str.as_bytes()).unwrap();
+        let from_dir_no_cfg = Tokenizer::from_hf_dir(&dir).unwrap();
+        assert_eq!(from_dir_no_cfg.eos_id(), None);
+        fs::write(dir.join("tokenizer_config.json"), &cfg_bytes).unwrap();
+        let from_dir = Tokenizer::from_hf_dir(&dir).unwrap();
+        assert_eq!(from_dir.eos_id(), Some(TokenId::new(258)));
+        let _ = fs::remove_file(dir.join("tokenizer.json"));
+        let _ = fs::remove_file(dir.join("tokenizer_config.json"));
+        let _ = fs::remove_dir(&dir);
+
+        // RobertaProcessing maps cls/sep boundary tokens and names itself on malformed config.
+        let roberta_json = json!({
+            "version": "1.0",
+            "added_tokens": [
+                {"id": 0, "content": "<s>", "special": true},
+                {"id": 2, "content": "</s>", "special": true}
+            ],
+            "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+            "post_processor": {
+                "type": "RobertaProcessing",
+                "sep": ["</s>", 2],
+                "cls": ["<s>", 0]
+            },
+            "decoder": {"type": "ByteLevel"},
+            "model": {
+                "type": "BPE",
+                "vocab": {"<s>": 0, "a": 1, "</s>": 2},
+                "merges": []
+            }
+        });
+        let roberta = Tokenizer::from_hf_json(&serde_json::to_vec(&roberta_json).unwrap()).unwrap();
+        assert_eq!(roberta.bos_id(), Some(TokenId::new(0)));
+        assert_eq!(roberta.eos_id(), Some(TokenId::new(2)));
+        assert_eq!(
+            roberta.encode("a", true).unwrap(),
+            vec![TokenId::new(0), TokenId::new(1), TokenId::new(2)]
+        );
+
+        let bad_roberta = json!({
+            "post_processor": {
+                "type": "RobertaProcessing",
+                "cls": ["<s>"],
+                "sep": ["</s>", 2]
+            },
+            "model": {"type": "BPE", "vocab": {"<s>": 0, "</s>": 2}, "merges": []}
+        });
+        let err = Tokenizer::from_hf_json(&serde_json::to_vec(&bad_roberta).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("RobertaProcessing"));
     }
 }

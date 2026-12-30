@@ -14,14 +14,19 @@ zero C/C++ build dependencies, and linear-time streaming UTF-8 detokenization.
   and static builds trivial.
 - **GGUF and HuggingFace parity**: load vocabularies directly from parsed GGUF
   `tokenizer.ggml.*` metadata (`Tokenizer::from_gguf`) or HuggingFace
-  `tokenizer.json` files (`Tokenizer::from_hf_json` / `Tokenizer::from_hf_file`)
-  with sampled sidecar verification (`check_sidecar_vocab`).
+  `tokenizer.json` + optional `tokenizer_config.json`
+  (`Tokenizer::from_hf_json`, `Tokenizer::from_hf_str`,
+  `Tokenizer::from_hf_json_with_config`, `Tokenizer::from_hf_file`,
+  `Tokenizer::from_hf_dir`) with sampled sidecar verification
+  (`check_sidecar_vocab`).
 - **Linear-time, O(1)-memory streaming decode**: `StreamDecoder` increments
   UTF-8 assembly across byte-level, `<0xXX>` byte-fallback, and metaspace (`▁`)
   pipelines with bounded buffering and explicit marker passthrough.
-- **Vocabulary inspection for constrained decoding**: exposes `Vocab`,
-  `TokenId`, `TokenKind`, BOS/EOS/UNK/PAD/EOT/EOG metadata, and byte-level
-  mappings without round-tripping text.
+- **Vocabulary inspection for constrained decoding**: exposes `Vocab`
+  (`Vocab::iter`), `TokenId`, `TokenKind`, `Tokenizer::token_bytes`,
+  `Tokenizer::vocab_token_bytes`, `Tokenizer::decode_single`,
+  `Tokenizer::encode_with_specials`, BOS/EOS/UNK/PAD/EOT/EOG metadata, and
+  byte-level mappings without round-tripping text.
 
 ## Quick start
 
@@ -80,15 +85,15 @@ assert_eq!(tok.decode(&ids, true)?, "hi");
 
 ## Supported formats and pipelines
 
-| Component           | Supported variants                                                                                                                                                                                   |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GGUF models**     | `gpt2` (major `tokenizer.ggml.pre` families including GPT-2, Llama-3/4, Qwen2/3.5/4, DeepSeek-LLM/Coder/V3, Tekken, Kimi-K2, Command-R, Falcon, StarCoder, Refact), `llama`, `gemma4`, `t5`, `bert`  |
-| **HF JSON models**  | `BPE` (explicit merges, `ignore_merges`, `byte_fallback`, `unk_token`, `fuse_unk`), `Unigram` (Viterbi over byte-prefix trie), `WordPiece` (`continuing_subword_prefix`, `max_input_chars_per_word`) |
-| **Normalizers**     | `Identity`, `Replace` (literal & regex), `Prepend`, `Strip`, `Nfc`, `Nfkc`, `BertNormalizer`, `Sequence`                                                                                             |
-| **Pre-tokenizers**  | `Split` (`Isolated`, `Removed`, `MergedWithPrevious`, `MergedWithNext`, `Contiguous`, `invert`), `ByteLevel`, `Metaspace` (`Always`, `First`, `Never`), `Digits`, `BertPreTokenizer`, `Sequence`     |
-| **Decoders**        | `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`, `Fuse`, `Strip`, `Metaspace`, `WordPiece`, `Sequence`                                                                                             |
-| **Post-processors** | `TemplateProcessing`, `BertProcessing`, `ByteLevel`, `Sequence`                                                                                                                                      |
-| **Streaming**       | `DecoderRoute::ByteLevel`, `DecoderRoute::ByteFallback`, `DecoderRoute::Text`                                                                                                                        |
+| Component           | Supported variants                                                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GGUF models**     | `gpt2` (all major `tokenizer.ggml.pre` families including GPT-2, Llama-3/4, Qwen2/3.5/4, DeepSeek-LLM/Coder/V3, Tekken, Kimi-K2, Command-R, Falcon, StarCoder, Refact, SmolLM, Chameleon, SuperBPE, Seed-Coder, BailingMoE, MiniCPM5, AFMoE, Zonos3), `llama`, `gemma4`, `t5`, `bert` |
+| **HF JSON models**  | `BPE` (explicit merges, `ignore_merges`, `byte_fallback`, `unk_token`, `fuse_unk`), `Unigram` (Viterbi over byte-prefix trie), `WordPiece` (`continuing_subword_prefix`, `max_input_chars_per_word`)                                                                                  |
+| **Normalizers**     | `Identity`, `Replace` (literal & regex), `Prepend`, `Strip`, `Nfc`, `Nfkc`, `BertNormalizer`, `Sequence`                                                                                                                                                                              |
+| **Pre-tokenizers**  | `Split` (`Isolated`, `Removed`, `MergedWithPrevious`, `MergedWithNext`, `Contiguous`, `invert`), `ByteLevel`, `Metaspace` (`Always`, `First`, `Never`), `Digits`, `BertPreTokenizer`, `Sequence`                                                                                      |
+| **Decoders**        | `ByteLevel`, `ByteFallback` (`<0xXX>`), `Replace`, `Fuse`, `Strip`, `Metaspace`, `WordPiece`, `Sequence`                                                                                                                                                                              |
+| **Post-processors** | `TemplateProcessing`, `BertProcessing`, `RobertaProcessing`, `ByteLevel`, `Sequence`                                                                                                                                                                                                  |
+| **Streaming**       | `DecoderRoute::ByteLevel`, `DecoderRoute::ByteFallback`, `DecoderRoute::Text`                                                                                                                                                                                                         |
 
 ## Development and parity testing
 

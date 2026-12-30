@@ -104,6 +104,17 @@ impl Tokenizer {
         Ok(out)
     }
 
+    /// Shorthand for [`Self::encode(text, true)`](Self::encode), matching inline special and
+    /// user-defined tokens and adding configured BOS/EOS boundary tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if a regex normalizer or pre-tokenizer fails during
+    /// matching, or propagates any encoding error from the underlying [`Model`].
+    pub fn encode_with_specials(&self, text: &str) -> Result<Vec<TokenId>> {
+        self.encode(text, true)
+    }
+
     /// Encodes `text` literally, bypassing special-token matching and without adding BOS/EOS.
     ///
     /// Text still passes through normalization, pre-tokenization, and the subword model so
@@ -136,6 +147,60 @@ impl Tokenizer {
     /// [`Error::InvalidFormat`] if a regex-based decoder fails during matching.
     pub fn decode(&self, ids: &[TokenId], skip_special_tokens: bool) -> Result<String> {
         self.decoder.decode(self.vocab(), ids, skip_special_tokens)
+    }
+
+    /// Decodes a single token ID into a UTF-8 string.
+    ///
+    /// Behaves identically to [`Self::decode(&[id], skip_special_tokens)`](Self::decode).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownTokenId`] if `id` is outside the vocabulary, or
+    /// [`Error::InvalidFormat`] if a regex-based decoder fails during matching.
+    pub fn decode_single(&self, id: TokenId, skip_special_tokens: bool) -> Result<String> {
+        self.decode(&[id], skip_special_tokens)
+    }
+
+    /// Returns the raw decoded byte representation of a single vocabulary token ID.
+    ///
+    /// Special tokens (`Control`, `Unknown`, and tokens with `special = true`) return their literal
+    /// UTF-8 piece bytes verbatim; all other tokens are converted through [`Decoder::token_bytes`],
+    /// preserving raw byte sequences (including incomplete UTF-8 lead bytes and leading word-space
+    /// prefixes such as `"▁"` -> `" "`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownTokenId`] if `id` is outside the vocabulary, or
+    /// [`Error::InvalidFormat`] if a regex-based decoder fails during matching.
+    pub fn token_bytes(&self, id: TokenId) -> Result<Vec<u8>> {
+        let Some(piece) = self.vocab().piece(id) else {
+            return Err(Error::UnknownTokenId(id.as_u32()));
+        };
+        if self.vocab().is_special(id) {
+            return Ok(piece.as_bytes().to_vec());
+        }
+        self.decoder.token_bytes(piece)
+    }
+
+    /// Returns the raw decoded byte representation for every token ID in `0..self.vocab_size()`.
+    ///
+    /// Useful for constructing byte-trie constrained-decoding environments (such as `toktrie` /
+    /// `llguidance`) without serializing or round-tripping through JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if a regex-based decoder fails during matching.
+    pub fn vocab_token_bytes(&self) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::with_capacity(self.vocab_size());
+        for (id, _) in self.iter_vocab() {
+            out.push(self.token_bytes(id)?);
+        }
+        Ok(out)
+    }
+
+    /// Iterates over every `(TokenId, &str)` entry in the vocabulary in ascending ID order.
+    pub fn iter_vocab(&self) -> impl ExactSizeIterator<Item = (TokenId, &str)> + '_ {
+        self.vocab().iter()
     }
 
     /// Creates a linear-time, O(1)-memory [`StreamDecoder`] bound to this tokenizer's vocabulary
@@ -570,6 +635,7 @@ mod tests {
         assert_eq!(tok.decoder_route().unwrap(), DecoderRoute::ByteLevel);
 
         let ids = tok.encode("<think>hello world", true).unwrap();
+        assert_eq!(tok.encode_with_specials("<think>hello world").unwrap(), ids);
         assert_eq!(ids.first(), Some(&bos));
         assert_eq!(ids.last(), Some(&eos));
         assert_eq!(ids[1], think);
@@ -580,6 +646,21 @@ mod tests {
             tok.decode(&ids, false).unwrap(),
             "<|bos|><think>hello world<|eos|>"
         );
+        assert_eq!(tok.decode_single(bos, true).unwrap(), "");
+        assert_eq!(tok.decode_single(bos, false).unwrap(), "<|bos|>");
+        assert_eq!(tok.decode_single(think, true).unwrap(), "<think>");
+
+        let word_id = tok.token_to_id("Ġworld").unwrap();
+        assert_eq!(tok.token_bytes(word_id).unwrap(), b" world");
+        assert_eq!(tok.token_bytes(bos).unwrap(), b"<|bos|>");
+        assert!(matches!(
+            tok.token_bytes(TokenId::new(999_999)),
+            Err(Error::UnknownTokenId(999_999))
+        ));
+        let all_bytes = tok.vocab_token_bytes().unwrap();
+        assert_eq!(all_bytes.len(), tok.vocab_size());
+        assert_eq!(all_bytes[word_id.try_as_usize().unwrap()], b" world");
+        assert_eq!(tok.iter_vocab().len(), tok.vocab_size());
 
         // Streaming decoder matches batch decode.
         let mut stream = tok.stream_decoder(StreamConfig::new()).unwrap();

@@ -93,6 +93,68 @@ const FALCON_PRE_RES: [&str; 3] = [
     r"[0-9][0-9][0-9]",
 ];
 
+/// Flint pre-tokenizer patterns — 3 successive splits applied in order.
+const FLINT_PRE_RES: [&str; 3] = [
+    r"\p{N}{1,3}",
+    "[一-龥぀-ゟ゠-ヿ]+",
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+];
+
+/// JAIS-2 pre-tokenizer regex (Llama-3 pattern with cascading whitespace runs).
+const JAIS2_PRE_RE: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s{512}(?!\S)|\s{256}(?!\S)|\s{128}(?!\S)|\s{64}(?!\S)|\s{32}(?!\S)|\s{16}(?!\S)|\s{8}(?!\S)|\s{4}(?!\S)|\s{1,2}(?!\S)|\s{1}";
+
+/// Spark 2.5 pre-tokenizer patterns — 4 successive splits applied in order.
+const SPARK2_5_PRE_RES: [&str; 4] = [
+    r"\p{N}{1,3}",
+    "[一-龥぀-ゟ゠-ヿ]+",
+    r##"[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+|[\r\n]|\s+(?!\S)|\s+"##,
+    r"\p{N}",
+];
+
+/// Youtu pre-tokenizer patterns — 2 successive splits applied in order.
+const YOUTU_PRE_RES: [&str; 2] = [
+    "[가-힣ㄱ-ㆎ]+|[！…“”‘’—：；，、-〿︰-﹏]+|[ㄅ-ㄯ]+|[一-龥぀-ゟ゠-ヿ]+",
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+];
+
+/// Raon pre-tokenizer regex.
+const RAON_PRE_RE: &str = r" ?[\x{4e00}-\x{9fa5}\x{3040}-\x{309f}\x{30a0}-\x{30ff}]+| ?(?:(?:(?![\x{4e00}-\x{9fa5}\x{3040}-\x{309f}\x{30a0}-\x{30ff}])\p{L})\p{M}*)+(?: (?:(?:(?![\x{4e00}-\x{9fa5}\x{3040}-\x{309f}\x{30a0}-\x{30ff}])\p{L})\p{M}*)+)*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// Poro / BLOOM / GPT3-Finnish pre-tokenizer regex.
+const PORO_PRE_RE: &str = r" ?[^(\s|.,!?…。，、।۔،)]+";
+
+/// Viking pre-tokenizer patterns — 2 successive splits applied in order.
+const VIKING_PRE_RES: [&str; 2] = [PORO_PRE_RE, r"\p{N}"];
+
+/// Chameleon pre-tokenizer patterns — 6 successive splits applied in order.
+const CHAMELEON_PRE_RES: [&str; 6] = [
+    "<sentinel:[0-9]+>",
+    "(IMGIMG)((A|B|C|D|E|F|G|H|I){1,4})Z",
+    r"([\t\n]|    |  )",
+    r"\p{N}",
+    r"[\p{P}!-/:-@\[-`{-~]",
+    GPT2_PRE_RE,
+];
+
+/// SuperBPE pre-tokenizer patterns — 2 successive splits applied in order.
+const SUPERBPE_PRE_RES: [&str; 2] = [r"\p{N}+", r"(?=(\d{3})+(?!\d))"];
+
+/// Seed-Coder pre-tokenizer regex.
+const SEED_CODER_PRE_RE: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1}| ?[^\s\p{L}\p{N}\r\n]+|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// UfakZeka pre-tokenizer regex (Qwen2 without English contractions).
+const UFAKZEKA_PRE_RE: &str =
+    r"[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// Laguna pre-tokenizer patterns — 2 successive splits applied in order.
+const LAGUNA_PRE_RES: [&str; 2] = [r"[^\n]+|[\n]+", QWEN2_PRE_RE];
+
+/// EXAONE-MoE pre-tokenizer regex.
+const EXAONE_MOE_PRE_RE: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?(?:\p{L}\p{M}*(?: \p{L}\p{M}*)*)+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]?|\s*[\r\n]|\s+(?!\S)|\s+";
+
+/// K2-Horizon pre-tokenizer regex.
+const K2_HORIZON_PRE_RE: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?(?:\p{L}|\p{M}|\x{200C}|\x{200D})+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
 /// Tiny Aya / Cohere2MoE pre-tokenizer patterns.
 const TINY_AYA_PRE_RES: [&str; 2] = [r"\d{1,3}(?=(?:\d{3})*\b)", LLAMA4_PRE_RE];
 
@@ -145,6 +207,7 @@ pub const GGUF_PRE_SPECS: &[(&str, GgufPreSplit)] = &[
     ("stablelm2", GgufPreSplit::One(QWEN2_PRE_RE)),
     ("hunyuan", GgufPreSplit::One(QWEN2_PRE_RE)),
     ("solar-open", GgufPreSplit::One(QWEN2_PRE_RE)),
+    ("grok-2", GgufPreSplit::One(QWEN2_PRE_RE)),
     ("qwen35", GgufPreSplit::One(QWEN35_PRE_RE)),
     ("qwen4", GgufPreSplit::One(QWEN35_PRE_RE)),
     // Llama-4 / GPT-4o / MiniMax family
@@ -154,6 +217,7 @@ pub const GGUF_PRE_SPECS: &[(&str, GgufPreSplit)] = &[
     ("talkie", GgufPreSplit::One(LLAMA4_PRE_RE)),
     ("minimax-m2", GgufPreSplit::One(LLAMA4_PRE_RE)),
     ("inkling2", GgufPreSplit::One(LLAMA4_PRE_RE)),
+    ("granite-embed-multi-97m", GgufPreSplit::One(LLAMA4_PRE_RE)),
     // Llama-3 / GLM-4 / DBRX family
     ("llama3", GgufPreSplit::One(LLAMA3_PRE_RE)),
     ("llama-v3", GgufPreSplit::One(LLAMA3_PRE_RE)),
@@ -168,28 +232,49 @@ pub const GGUF_PRE_SPECS: &[(&str, GgufPreSplit)] = &[
     ("chatglm-bpe", GgufPreSplit::One(LLAMA3_PRE_RE)),
     ("glm4", GgufPreSplit::One(LLAMA3_PRE_RE)),
     ("glm5", GgufPreSplit::One(LLAMA3_PRE_RE)),
+    ("jais-2", GgufPreSplit::One(JAIS2_PRE_RE)),
     // Tekken / Pixtral
     ("tekken", GgufPreSplit::One(TEKKEN_PRE_RE)),
     ("pixtral", GgufPreSplit::One(TEKKEN_PRE_RE)),
+    ("nemotron-3.5-embed", GgufPreSplit::One(TEKKEN_PRE_RE)),
     ("tekken-num3", GgufPreSplit::One(TEKKEN_NUM3_PRE_RE)),
     // Kimi-K2
     ("kimi-k2", GgufPreSplit::One(KIMI_K2_PRE_RE)),
-    // Command-R / StarCoder / Refact / Tiny-Aya / Cohere2MoE
+    // Command-R / StarCoder / Refact / SmolLM / CodeShell / EXAONE / Minerva / Tiny-Aya
     ("command-r", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
     ("starcoder", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
     ("refact", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("smollm", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("codeshell", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("exaone", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
+    ("minerva-7b", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
     ("mellum2", GgufPreSplit::Seq(&COMMAND_R_PRE_RES)),
-    // Falcon
+    // Falcon / Flint / Spark / Youtu / Chameleon / SuperBPE / Poro / Viking
     ("falcon", GgufPreSplit::Seq(&FALCON_PRE_RES)),
+    ("flint", GgufPreSplit::Seq(&FLINT_PRE_RES)),
+    ("spark2_5", GgufPreSplit::Seq(&SPARK2_5_PRE_RES)),
+    ("youtu", GgufPreSplit::Seq(&YOUTU_PRE_RES)),
+    ("raon", GgufPreSplit::One(RAON_PRE_RE)),
+    ("poro-chat", GgufPreSplit::One(PORO_PRE_RE)),
+    ("bloom", GgufPreSplit::One(PORO_PRE_RE)),
+    ("gpt3-finnish", GgufPreSplit::One(PORO_PRE_RE)),
+    ("viking", GgufPreSplit::Seq(&VIKING_PRE_RES)),
+    ("chameleon", GgufPreSplit::Seq(&CHAMELEON_PRE_RES)),
+    ("superbpe", GgufPreSplit::Seq(&SUPERBPE_PRE_RES)),
     ("tiny_aya", GgufPreSplit::Seq(&TINY_AYA_PRE_RES)),
     ("cohere2moe", GgufPreSplit::Seq(&TINY_AYA_PRE_RES)),
     // BailingMoE / LLaDA-MoE
     ("bailingmoe", GgufPreSplit::One(BAILINGMOE_PRE_RE)),
     ("bailingmoe2", GgufPreSplit::One(BAILINGMOE_PRE_RE)),
     ("llada-moe", GgufPreSplit::One(BAILINGMOE_PRE_RE)),
-    // MiniCPM5, AFMoE, Zonos3
+    // MiniCPM5, AFMoE, Seed-Coder, UfakZeka, Laguna, EXAONE-MoE, K2-Horizon, Zonos3
     ("minicpm5", GgufPreSplit::Seq(&MINICPM5_PRE_RES)),
     ("afmoe", GgufPreSplit::Seq(&AFMOE_PRE_RES)),
+    ("seed-coder", GgufPreSplit::One(SEED_CODER_PRE_RE)),
+    ("ufakzeka", GgufPreSplit::One(UFAKZEKA_PRE_RE)),
+    ("laguna", GgufPreSplit::Seq(&LAGUNA_PRE_RES)),
+    ("exaone-moe", GgufPreSplit::One(EXAONE_MOE_PRE_RE)),
+    ("k2-horizon", GgufPreSplit::One(K2_HORIZON_PRE_RE)),
     ("zonos3", GgufPreSplit::One(ZONOS3_PRE_RE)),
     // GPT-2 family
     ("gpt-2", GgufPreSplit::Gpt2),
@@ -221,6 +306,7 @@ pub fn gguf_pre_ignore_merges(name: &str) -> bool {
         name,
         "qwen4"
             | "inkling2"
+            | "granite-embed-multi-97m"
             | "llama3"
             | "llama-v3"
             | "llama-bpe"
@@ -233,7 +319,9 @@ pub fn gguf_pre_ignore_merges(name: &str) -> bool {
             | "glm5"
             | "tekken"
             | "pixtral"
+            | "nemotron-3.5-embed"
             | "tekken-num3"
             | "minicpm5"
+            | "youtu"
     )
 }

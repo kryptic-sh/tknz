@@ -113,6 +113,12 @@ impl<'a> StreamDecoder<'a> {
         self.route
     }
 
+    /// Returns the [`StreamConfig`] used by this stream decoder.
+    #[must_use]
+    pub const fn config(&self) -> &StreamConfig {
+        &self.config
+    }
+
     /// Returns the number of incomplete UTF-8 bytes currently buffered (always `<= 3`).
     #[must_use]
     pub fn pending_len(&self) -> usize {
